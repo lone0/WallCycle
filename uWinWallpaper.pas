@@ -11,6 +11,7 @@ uses
 function InitWindowsWorkerWSurface(out AWidth, AHeight: Integer): Boolean;
 function GetWindowsSurfaceSize(out AWidth, AHeight: Integer): Boolean;
 function GetWinWallpaperLastError: string;
+function GetWinWallpaperModeInfo: string;
 procedure SwapWindowsGLBuffers;
 function PlatformPollEvents: Boolean;
 procedure ShutdownWindowsWorkerW;
@@ -21,6 +22,9 @@ implementation
 {$IFDEF WINDOWS}
 const
   WM_SPAWN_WORKER = $052C;
+  WALL_WS_EX_LAYERED = $00080000;
+  WALL_WS_EX_NOREDIRECTIONBITMAP = $00200000;
+  WALL_LWA_ALPHA = $00000002;
   WGL_CONTEXT_MAJOR_VERSION_ARB = $2091;
   WGL_CONTEXT_MINOR_VERSION_ARB = $2092;
   WGL_CONTEXT_PROFILE_MASK_ARB  = $9126;
@@ -30,6 +34,8 @@ type
   TwglCreateContextAttribsARB = function(hDC: HDC; hShareContext: HGLRC;
     attribList: PInteger): HGLRC; stdcall;
   TwglSwapIntervalEXT = function(interval: Integer): BOOL; stdcall;
+  TSetLayeredWindowAttributesFn = function(hwnd: HWND; crKey: COLORREF;
+    bAlpha: Byte; dwFlags: DWORD): BOOL; stdcall;
 
 var
   GWorkerW: HWND = 0;
@@ -40,6 +46,8 @@ var
   GHRC: HGLRC = 0;
   GGLModule: HMODULE = 0;
   GLastError: string = '';
+  GModeInfo: string = '';
+  GIsRaisedDesktop: Boolean = False;
   GPrevLocX: Integer = 0;
   GPrevLocY: Integer = 0;
   GPrevW: Integer = 0;
@@ -50,19 +58,51 @@ begin
   Result := GLastError;
 end;
 
+function GetWinWallpaperModeInfo: string;
+begin
+  Result := GModeInfo;
+end;
+
+procedure ApplyLayeredOpaqueAttr(Wnd: HWND);
+var
+  UserMod: HMODULE;
+  SetLayeredFn: TSetLayeredWindowAttributesFn;
+begin
+  if Wnd = 0 then Exit;
+  UserMod := GetModuleHandle('user32.dll');
+  if UserMod = 0 then Exit;
+  Pointer(SetLayeredFn) := GetProcAddress(UserMod, 'SetLayeredWindowAttributes');
+  if Assigned(SetLayeredFn) then
+    SetLayeredFn(Wnd, 0, 255, WALL_LWA_ALPHA);
+end;
+
 function EnumWindowsProc(Wnd: HWND; lParam: LPARAM): BOOL; stdcall;
 var
-  SV, Sibling: HWND;
+  SV, Sibling, FallbackSibling: HWND;
+  R: TRect;
 begin
   SV := FindWindowEx(Wnd, 0, 'SHELLDLL_DefView', nil);
   if SV <> 0 then
   begin
     GShellParent := Wnd;
     GShellView := SV;
+    FallbackSibling := 0;
     Sibling := FindWindowEx(0, Wnd, 'WorkerW', nil);
-    if Sibling <> 0 then
+    while Sibling <> 0 do
     begin
-      GWorkerW := Sibling;
+      if FallbackSibling = 0 then
+        FallbackSibling := Sibling;
+      if GetWindowRect(Sibling, R) and
+         ((R.Right - R.Left) >= 320) and ((R.Bottom - R.Top) >= 200) then
+      begin
+        GWorkerW := Sibling;
+        Exit(False);
+      end;
+      Sibling := FindWindowEx(0, Sibling, 'WorkerW', nil);
+    end;
+    if FallbackSibling <> 0 then
+    begin
+      GWorkerW := FallbackSibling;
       Exit(False);
     end;
   end;
@@ -168,19 +208,24 @@ end;
 
 function InitWindowsWorkerWSurface(out AWidth, AHeight: Integer): Boolean;
 var
-  Progman, HostParent, ChildWorker, InsertAfterWnd: HWND;
+  Progman, HostParent, ChildWorker, ShellInProgman, InsertAfterWnd: HWND;
   DummyRes: DWORD_PTR;
+  ProgmanExStyle, ExStyle: DWORD;
   WC: WNDCLASSEX;
   PFD: PIXELFORMATDESCRIPTOR;
-  PixFmt, LocX, LocY: Integer;
+  PixFmt, LocX, LocY, Retry: Integer;
   TempRC, CoreRC: HGLRC;
   CreateAttribs: TwglCreateContextAttribsARB;
   SwapInt: TwglSwapIntervalEXT;
   Attribs: array[0..6] of Integer;
-  AttachBehindShellView: Boolean;
+  AttachBehindShellView, UseLayered: Boolean;
+  RendererPtr: PAnsiChar;
+  RendererStr, ModeTag: string;
 begin
   Result := False;
   GLastError := '';
+  GModeInfo := '';
+  GIsRaisedDesktop := False;
   GWorkerW := 0;
   GShellParent := 0;
   GShellView := 0;
@@ -199,48 +244,92 @@ begin
     Exit;
   end;
 
-  // Trigger Explorer to spawn desktop WorkerW (Win 10 + Win 11 22H2/23H2/24H2)
+  // Trigger Explorer to spawn desktop WorkerW (Win 10 + Win 11 22H2/23H2/24H2+)
   SendMessageTimeout(Progman, WM_SPAWN_WORKER, $000D, $0001, SMTO_NORMAL, 1000, @DummyRes);
-  SendMessageTimeout(Progman, WM_SPAWN_WORKER, 0, 0, SMTO_NORMAL, 1000, @DummyRes);
-  EnumWindows(@EnumWindowsProc, 0);
 
-  if GWorkerW = 0 then
-  begin
-    Sleep(50);
-    EnumWindows(@EnumWindowsProc, 0);
-  end;
+  ProgmanExStyle := DWORD(GetWindowLong(Progman, GWL_EXSTYLE));
+  ShellInProgman := FindWindowEx(Progman, 0, 'SHELLDLL_DefView', nil);
+  ChildWorker := FindWindowEx(Progman, 0, 'WorkerW', nil);
+  GIsRaisedDesktop := ((ProgmanExStyle and WALL_WS_EX_NOREDIRECTIONBITMAP) <> 0) or
+                      ((ShellInProgman <> 0) and (ChildWorker <> 0));
 
   AttachBehindShellView := False;
   InsertAfterWnd := 0;
+  UseLayered := False;
+  ModeTag := 'WorkerW Classic';
 
-  if GWorkerW <> 0 then
+  if GIsRaisedDesktop then
   begin
-    // Classic Windows 10 / 11 <= 23H2 sibling WorkerW behind SHELLDLL_DefView
-    HostParent := GWorkerW;
-    ShowWindow(HostParent, SW_SHOWNA);
+    // Windows 11 24H2+ Raised Desktop: Progman owns WS_EX_NOREDIRECTIONBITMAP,
+    // SHELLDLL_DefView, and a child WorkerW rendering the system wallpaper.
+    // Do NOT search top-level WorkerW siblings (can latch onto hidden auxiliary WorkerW).
+    HostParent := Progman;
+    GWorkerW := Progman;
+    GShellParent := Progman;
+    GShellView := ShellInProgman;
+    UseLayered := (ProgmanExStyle and WALL_WS_EX_NOREDIRECTIONBITMAP) <> 0;
+    AttachBehindShellView := True;
+    if GShellView <> 0 then
+      InsertAfterWnd := GShellView
+    else
+      InsertAfterWnd := HWND_TOP;
+    if UseLayered then
+      ModeTag := 'Progman Raised (NoRedir+Layered)'
+    else
+      ModeTag := 'Progman Raised';
   end
   else
   begin
-    // Windows 11 24H2 raised desktop: SHELLDLL_DefView & WorkerW live inside Progman.
-    // Place GHostWnd inside Progman immediately behind SHELLDLL_DefView.
-    HostParent := Progman;
-    GWorkerW := Progman;
-    ChildWorker := FindWindowEx(Progman, 0, 'WorkerW', nil);
-    if (GShellParent = Progman) and (GShellView <> 0) then
+    SendMessageTimeout(Progman, WM_SPAWN_WORKER, 0, 0, SMTO_NORMAL, 1000, @DummyRes);
+    for Retry := 0 to 3 do
     begin
-      AttachBehindShellView := True;
-      InsertAfterWnd := GShellView;
-    end
-    else if ChildWorker <> 0 then
+      EnumWindows(@EnumWindowsProc, 0);
+      if GWorkerW <> 0 then Break;
+      Sleep(60);
+    end;
+
+    if GWorkerW <> 0 then
     begin
-      HostParent := ChildWorker;
-      GWorkerW := ChildWorker;
+      // Classic Windows 10 / 11 <= 23H2 sibling WorkerW behind SHELLDLL_DefView
+      HostParent := GWorkerW;
       ShowWindow(HostParent, SW_SHOWNA);
+      ModeTag := 'WorkerW Classic';
     end
     else
     begin
-      GLastError := 'WorkerW / Progman SHELLDLL_DefView hierarchy not found';
-      Exit;
+      // Single-Progman fallback (no top-level sibling WorkerW spawned)
+      HostParent := Progman;
+      GWorkerW := Progman;
+      ChildWorker := FindWindowEx(Progman, 0, 'WorkerW', nil);
+      ShellInProgman := FindWindowEx(Progman, 0, 'SHELLDLL_DefView', nil);
+      if (GShellParent = Progman) and (GShellView <> 0) then
+      begin
+        AttachBehindShellView := True;
+        InsertAfterWnd := GShellView;
+        UseLayered := (ProgmanExStyle and WALL_WS_EX_NOREDIRECTIONBITMAP) <> 0;
+        ModeTag := 'Progman Direct';
+      end
+      else if ShellInProgman <> 0 then
+      begin
+        GShellParent := Progman;
+        GShellView := ShellInProgman;
+        AttachBehindShellView := True;
+        InsertAfterWnd := GShellView;
+        UseLayered := (ProgmanExStyle and WALL_WS_EX_NOREDIRECTIONBITMAP) <> 0;
+        ModeTag := 'Progman Direct';
+      end
+      else if ChildWorker <> 0 then
+      begin
+        HostParent := ChildWorker;
+        GWorkerW := ChildWorker;
+        ShowWindow(HostParent, SW_SHOWNA);
+        ModeTag := 'Progman Child WorkerW';
+      end
+      else
+      begin
+        GLastError := 'WorkerW / Progman SHELLDLL_DefView hierarchy not found';
+        Exit;
+      end;
     end;
   end;
 
@@ -255,8 +344,12 @@ begin
   WC.lpszClassName := 'WallCycle_GLWorkerSurface';
   RegisterClassEx(WC);
 
+  ExStyle := WS_EX_NOACTIVATE or WS_EX_TOOLWINDOW;
+  if UseLayered then
+    ExStyle := ExStyle or WALL_WS_EX_LAYERED;
+
   GHostWnd := CreateWindowEx(
-    WS_EX_NOACTIVATE or WS_EX_TOOLWINDOW,
+    ExStyle,
     'WallCycle_GLWorkerSurface',
     'WallCycleGL',
     WS_CHILD or WS_VISIBLE or WS_CLIPSIBLINGS,
@@ -269,13 +362,16 @@ begin
     Exit;
   end;
 
+  if UseLayered then
+    ApplyLayeredOpaqueAttr(GHostWnd);
+
   ComputeHostBounds(LocX, LocY, AWidth, AHeight);
   GPrevLocX := LocX;
   GPrevLocY := LocY;
   GPrevW := AWidth;
   GPrevH := AHeight;
 
-  if AttachBehindShellView and (InsertAfterWnd <> 0) then
+  if AttachBehindShellView then
     SetWindowPos(GHostWnd, InsertAfterWnd, LocX, LocY, AWidth, AHeight, SWP_NOACTIVATE or SWP_SHOWWINDOW)
   else
     SetWindowPos(GHostWnd, 0, LocX, LocY, AWidth, AHeight, SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW);
@@ -335,9 +431,15 @@ begin
     Exit;
   end;
 
+  RendererStr := 'OpenGL 3.3';
+  RendererPtr := PAnsiChar(glGetString(GL_RENDERER));
+  if RendererPtr <> nil then
+    RendererStr := Trim(string(RendererPtr));
+  GModeInfo := ModeTag + ' | ' + RendererStr;
+
   Pointer(SwapInt) := wglGetProcAddress('wglSwapIntervalEXT');
   if Assigned(SwapInt) then
-    SwapInt(1);
+    SwapInt(0);
 
   glViewport(0, 0, AWidth, AHeight);
   Result := True;
@@ -346,21 +448,29 @@ end;
 function GetWindowsSurfaceSize(out AWidth, AHeight: Integer): Boolean;
 var
   LocX, LocY: Integer;
+  BoundsChanged, ZOrderFix: Boolean;
 begin
   Result := False;
-  if GHostWnd = 0 then Exit;
+  if (GHostWnd = 0) or (not IsWindow(GHostWnd)) then Exit;
   if not ComputeHostBounds(LocX, LocY, AWidth, AHeight) then Exit;
   Result := True;
-  if (LocX <> GPrevLocX) or (LocY <> GPrevLocY) or (AWidth <> GPrevW) or (AHeight <> GPrevH) then
+
+  BoundsChanged := (LocX <> GPrevLocX) or (LocY <> GPrevLocY) or
+                   (AWidth <> GPrevW) or (AHeight <> GPrevH);
+  ZOrderFix := (GShellParent <> 0) and (GShellView <> 0) and
+               (GetParent(GHostWnd) = GShellParent) and
+               (GetWindow(GShellView, GW_HWNDNEXT) <> GHostWnd);
+
+  if BoundsChanged or ZOrderFix or (not IsWindowVisible(GHostWnd)) then
   begin
     GPrevLocX := LocX;
     GPrevLocY := LocY;
     GPrevW := AWidth;
     GPrevH := AHeight;
     if (GShellParent <> 0) and (GShellView <> 0) and (GetParent(GHostWnd) = GShellParent) then
-      SetWindowPos(GHostWnd, GShellView, LocX, LocY, AWidth, AHeight, SWP_NOACTIVATE)
+      SetWindowPos(GHostWnd, GShellView, LocX, LocY, AWidth, AHeight, SWP_NOACTIVATE or SWP_SHOWWINDOW)
     else
-      SetWindowPos(GHostWnd, 0, LocX, LocY, AWidth, AHeight, SWP_NOZORDER or SWP_NOACTIVATE);
+      SetWindowPos(GHostWnd, 0, LocX, LocY, AWidth, AHeight, SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW);
   end;
 end;
 
@@ -374,7 +484,8 @@ function PlatformPollEvents: Boolean;
 var
   Msg: TMsg;
 begin
-  Result := True;
+  Result := (GHostWnd <> 0) and IsWindow(GHostWnd);
+  if not Result then Exit;
   while PeekMessage(Msg, 0, 0, 0, PM_REMOVE) do
   begin
     if Msg.message = WM_QUIT then Exit(False);
@@ -401,6 +512,7 @@ begin
     DestroyWindow(GHostWnd);
     GHostWnd := 0;
   end;
+  GIsRaisedDesktop := False;
   GWorkerW := 0;
   GShellParent := 0;
   GShellView := 0;

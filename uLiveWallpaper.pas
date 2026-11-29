@@ -226,7 +226,7 @@ begin
     ShaderReady := True;
 
     {$IFDEF WINDOWS}
-    SetEngineState(lesReady, Format('Windows WorkerW OpenGL 3.3 (%dx%d)', [SurfW, SurfH]));
+    SetEngineState(lesReady, Format('Windows OpenGL 3.3 [%s] (%dx%d)', [GetWinWallpaperModeInfo, SurfW, SurfH]));
     {$ELSE}
     SetEngineState(lesReady, Format('Wayland zwlr_layer_shell_v1 OpenGL 3.3 (%dx%d)', [SurfW, SurfH]));
     {$ENDIF}
