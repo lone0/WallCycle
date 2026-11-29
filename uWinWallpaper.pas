@@ -12,6 +12,7 @@ function InitWindowsWorkerWSurface(out AWidth, AHeight: Integer): Boolean;
 function GetWindowsSurfaceSize(out AWidth, AHeight: Integer): Boolean;
 function GetWinWallpaperLastError: string;
 function GetWinWallpaperModeInfo: string;
+function ConsumeWindowsRedrawFlag: Boolean;
 procedure SwapWindowsGLBuffers;
 function PlatformPollEvents: Boolean;
 procedure ShutdownWindowsWorkerW;
@@ -48,6 +49,7 @@ var
   GLastError: string = '';
   GModeInfo: string = '';
   GIsRaisedDesktop: Boolean = False;
+  GNeedsRedraw: LongInt = 0;
   GPrevLocX: Integer = 0;
   GPrevLocY: Integer = 0;
   GPrevW: Integer = 0;
@@ -61,6 +63,11 @@ end;
 function GetWinWallpaperModeInfo: string;
 begin
   Result := GModeInfo;
+end;
+
+function ConsumeWindowsRedrawFlag: Boolean;
+begin
+  Result := InterlockedExchange(GNeedsRedraw, 0) <> 0;
 end;
 
 procedure ApplyLayeredOpaqueAttr(Wnd: HWND);
@@ -113,6 +120,16 @@ function WndProc(Wnd: HWND; Msg: UINT; wParam: WPARAM; lParam: LPARAM): LRESULT;
 begin
   case Msg of
     WM_ERASEBKGND: Exit(1);
+    WM_PAINT:
+      begin
+        ValidateRect(Wnd, nil);
+        InterlockedExchange(GNeedsRedraw, 1);
+        Exit(0);
+      end;
+    WM_WINDOWPOSCHANGED:
+      begin
+        InterlockedExchange(GNeedsRedraw, 1);
+      end;
     WM_MOUSEACTIVATE: Exit(3); // MA_NOACTIVATE
     WM_NCHITTEST: Exit(-1);    // HTTRANSPARENT
     WM_DESTROY:
@@ -448,7 +465,8 @@ end;
 function GetWindowsSurfaceSize(out AWidth, AHeight: Integer): Boolean;
 var
   LocX, LocY: Integer;
-  BoundsChanged, ZOrderFix: Boolean;
+  BoundsChanged, ZOrderFix, NeedShow: Boolean;
+  SwpFlags: UINT;
 begin
   Result := False;
   if (GHostWnd = 0) or (not IsWindow(GHostWnd)) then Exit;
@@ -460,17 +478,24 @@ begin
   ZOrderFix := (GShellParent <> 0) and (GShellView <> 0) and
                (GetParent(GHostWnd) = GShellParent) and
                (GetWindow(GShellView, GW_HWNDNEXT) <> GHostWnd);
+  NeedShow := not IsWindowVisible(GHostWnd);
 
-  if BoundsChanged or ZOrderFix or (not IsWindowVisible(GHostWnd)) then
+  if BoundsChanged or ZOrderFix or NeedShow then
   begin
     GPrevLocX := LocX;
     GPrevLocY := LocY;
     GPrevW := AWidth;
     GPrevH := AHeight;
+    SwpFlags := SWP_NOACTIVATE;
+    if not BoundsChanged then
+      SwpFlags := SwpFlags or SWP_NOMOVE or SWP_NOSIZE;
+    if NeedShow then
+      SwpFlags := SwpFlags or SWP_SHOWWINDOW;
     if (GShellParent <> 0) and (GShellView <> 0) and (GetParent(GHostWnd) = GShellParent) then
-      SetWindowPos(GHostWnd, GShellView, LocX, LocY, AWidth, AHeight, SWP_NOACTIVATE or SWP_SHOWWINDOW)
+      SetWindowPos(GHostWnd, GShellView, LocX, LocY, AWidth, AHeight, SwpFlags)
     else
-      SetWindowPos(GHostWnd, 0, LocX, LocY, AWidth, AHeight, SWP_NOZORDER or SWP_NOACTIVATE or SWP_SHOWWINDOW);
+      SetWindowPos(GHostWnd, 0, LocX, LocY, AWidth, AHeight, SwpFlags or SWP_NOZORDER);
+    InterlockedExchange(GNeedsRedraw, 1);
   end;
 end;
 

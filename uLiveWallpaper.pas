@@ -160,6 +160,8 @@ begin
   NewH := SurfH;
   {$IFDEF WINDOWS}
   if not GetWindowsSurfaceSize(NewW, NewH) then Exit;
+  if ConsumeWindowsRedrawFlag then
+    Result := True;
   {$ENDIF}
   {$IFDEF LINUX}
   if not GetWaylandSurfaceSize(NewW, NewH) then Exit;
