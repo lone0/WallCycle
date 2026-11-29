@@ -2241,7 +2241,7 @@ begin
     ResLabel := 'any'
   else
     ResLabel := ResolvedRes;
-  LogMsg(Format('Fetching WallHaven.cc feeds in background (%d pg, max %d cached, res=%s)...',
+  LogMsg(Format('Fetching WallHaven.cc feeds in background (%d pg, max %d/folder, res=%s)...',
     [FConfig.WallHavenMaxPages, FConfig.WallHavenMaxCached, ResLabel]));
 
   MaxPerSrc := Min(Max(12, FConfig.WallHavenMaxPages * 3), Max(5, FConfig.WallHavenMaxCached));
@@ -2291,7 +2291,7 @@ begin
       [Stats.PagesScanned, Stats.CandidatesExamined, Stats.RejectedByPalette, Stats.RejectedByPixels, Stats.DownloadedCount]));
 
     if Stats.PrunedCount > 0 then
-      LogMsg(Format('Cache cleanup: removed %d oldest file(s) by creation date (limit: %d).',
+      LogMsg(Format('Cache cleanup: removed %d oldest file(s) by creation date (limit: %d/folder).',
         [Stats.PrunedCount, FConfig.WallHavenMaxCached]));
 
     if (Stats.DownloadedCount = 0) and (Stats.CandidatesExamined > 0) and

@@ -181,7 +181,8 @@ begin
   {$ENDIF}
 end;
 
-procedure ScanCacheDirEntries(const Dir: string; var Entries: TCacheFileEntryArray);
+procedure ScanCacheDirEntries(const Dir: string; var Entries: TCacheFileEntryArray;
+  Recursive: Boolean = True);
 var
   SR: TSearchRec;
   Base, FullPath: string;
@@ -196,7 +197,10 @@ begin
         if (SR.Name = '.') or (SR.Name = '..') then Continue;
         FullPath := Base + SR.Name;
         if (SR.Attr and faDirectory) <> 0 then
-          ScanCacheDirEntries(FullPath, Entries)
+        begin
+          if Recursive then
+            ScanCacheDirEntries(FullPath, Entries, Recursive);
+        end
         else if Pos('wallhaven-', LowerCase(SR.Name)) = 1 then
         begin
           Len := Length(Entries);
@@ -211,18 +215,18 @@ begin
   end;
 end;
 
-function PruneOldCacheFiles(const BaseCacheDir: string; MaxFiles: Integer;
-  const ProtectedFile: string = ''): Integer;
+function PruneOldCacheFiles(const CacheDir: string; MaxFiles: Integer;
+  const ProtectedFile: string = ''; Recursive: Boolean = False): Integer;
 var
   Entries: TCacheFileEntryArray;
   Tmp: TCacheFileEntry;
   I, J, Remaining: Integer;
 begin
   Result := 0;
-  if MaxFiles <= 0 then Exit;
+  if (CacheDir = '') or (MaxFiles <= 0) then Exit;
 
   SetLength(Entries, 0);
-  ScanCacheDirEntries(BaseCacheDir, Entries);
+  ScanCacheDirEntries(CacheDir, Entries, Recursive);
 
   if Length(Entries) <= MaxFiles then Exit;
 
@@ -723,7 +727,7 @@ begin
     nil,
     DownloadedFiles
   );
-  Result.PrunedCount := PruneOldCacheFiles(Config.WallHavenCacheDir, Config.WallHavenMaxCached);
+  Result.PrunedCount := PruneOldCacheFiles(Snap.SubDir, Config.WallHavenMaxCached, '', False);
 end;
 
 function FetchAllEnabledWallHavenSources(Config: TWallCycleConfig;
@@ -898,10 +902,9 @@ begin
       finally
         PartFiles.Free;
       end;
+      if not Terminated then
+        Inc(TotalStats.PrunedCount, PruneOldCacheFiles(FSources[I].SubDir, FWallHavenMaxCached, FProtectedFile, False));
     end;
-
-    if not Terminated then
-      TotalStats.PrunedCount := PruneOldCacheFiles(FWallHavenCacheDir, FWallHavenMaxCached, FProtectedFile);
 
     if (not Terminated) and (FCache <> nil) then
       FCache.SaveIfDirty;

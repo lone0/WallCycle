@@ -283,12 +283,12 @@ object MainForm: TMainForm
           TabOrder = 11
         end
         object LblMaxCached: TLabel
-          Left = 472
+          Left = 458
           Height = 21
           Top = 85
-          Width = 88
+          Width = 102
           Anchors = [akTop, akRight]
-          Caption = 'Max cached:'
+          Caption = 'Max / folder:'
         end
         object SpinMaxCached: TSpinEdit
           Left = 566
@@ -296,8 +296,11 @@ object MainForm: TMainForm
           Top = 80
           Width = 76
           Anchors = [akTop, akRight]
+          Hint = 'Max cached images kept per WallHaven source folder'
           MaxValue = 2000
           MinValue = 5
+          ParentShowHint = False
+          ShowHint = True
           TabOrder = 12
           Value = 100
         end
