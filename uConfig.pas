@@ -11,8 +11,6 @@ type
   TOverlayCorner = (ocTopLeft, ocTopRight, ocBottomLeft, ocBottomRight);
 
   TWallpaperTransition = (
-    wtRandom,
-    wtSequential,
     wtNone,
     wtFade,
     wtWipe,
@@ -78,6 +76,8 @@ type
     IncludeSubfolders: Boolean;
     ShuffleOrder: Boolean;
     TransitionStyle: TWallpaperTransition;
+    EnabledTransitions: TStringList;
+    RandomTransition: Boolean;
     TransitionDurationMs: Integer;
     MultiMonitorMode: TMultiMonitorMode;
     Sources: TObjectList; // Owns TWallpaperSource items
@@ -139,6 +139,7 @@ type
     function AddToBlacklist(const FilePath: string; out DeletedFromCache: Boolean): Boolean;
     procedure ClearBlacklist;
     function SaveFavorite(const SourcePath: string; out DestPath, ErrMsg: string): Boolean;
+    function ResolveNextTransition(var SeqIdx: Integer): TWallpaperTransition;
     procedure Load;
     procedure Save;
   end;
@@ -148,6 +149,7 @@ function CornerToStr(C: TOverlayCorner): string;
 function StrToCorner(const S: string): TOverlayCorner;
 function TransitionToStr(T: TWallpaperTransition): string;
 function StrToTransition(const S: string): TWallpaperTransition;
+function TransitionLabel(T: TWallpaperTransition): string;
 function MultiMonitorToStr(M: TMultiMonitorMode): string;
 function StrToMultiMonitor(const S: string): TMultiMonitorMode;
 function BackendToStr(B: TLinuxBackendMode): string;
@@ -214,8 +216,6 @@ end;
 function TransitionToStr(T: TWallpaperTransition): string;
 begin
   case T of
-    wtRandom: Result := 'random';
-    wtSequential: Result := 'sequential';
     wtNone: Result := 'none';
     wtFade: Result := 'fade';
     wtWipe: Result := 'wipe';
@@ -242,8 +242,6 @@ var
   LowS: string;
 begin
   LowS := LowerCase(Trim(S));
-  if LowS = 'random' then Exit(wtRandom);
-  if LowS = 'sequential' then Exit(wtSequential);
   if LowS = 'none' then Exit(wtNone);
   if LowS = 'wipe' then Exit(wtWipe);
   if LowS = 'left' then Exit(wtLeft);
@@ -260,6 +258,30 @@ begin
   if LowS = 'bioluminescent_spores' then Exit(wtBioluminescentSpores);
   if LowS = 'shattered_glass' then Exit(wtShatteredGlass);
   Result := wtFade;
+end;
+
+function TransitionLabel(T: TWallpaperTransition): string;
+begin
+  case T of
+    wtNone: Result := 'None (instant)';
+    wtFade: Result := 'Crossfade (Fade)';
+    wtWipe: Result := 'Wipe';
+    wtLeft: Result := 'Slide Left';
+    wtRight: Result := 'Slide Right';
+    wtCenter: Result := 'Expand from Center';
+    wtFilmBurn: Result := 'Film Burn (GLSL)';
+    wtNaturalWave: Result := 'Natural Wave (GLSL)';
+    wtRainMelt: Result := 'Rain Melt (GLSL)';
+    wtInkDissolve: Result := 'Ink Dissolve (GLSL)';
+    wtPrismWipe: Result := 'Prism Wipe (GLSL)';
+    wtEarthquakeCollapse: Result := 'Earthquake Collapse (GLSL)';
+    wtPuzzleBuild: Result := 'Puzzle Build (GLSL)';
+    wtKaleidoPrism: Result := 'Kaleido Prism (GLSL)';
+    wtBioluminescentSpores: Result := 'Bioluminescent Spores (GLSL)';
+    wtShatteredGlass: Result := 'Shattered Glass (GLSL)';
+  else
+    Result := 'Crossfade (Fade)';
+  end;
 end;
 
 function MultiMonitorToStr(M: TMultiMonitorMode): string;
@@ -414,6 +436,9 @@ constructor TWallCycleConfig.Create;
 begin
   inherited Create;
   Sources := TObjectList.Create(True);
+  EnabledTransitions := TStringList.Create;
+  EnabledTransitions.Duplicates := dupIgnore;
+  EnabledTransitions.CaseSensitive := False;
   BlacklistedItems := TStringList.Create;
   BlacklistedItems.Duplicates := dupIgnore;
   BlacklistedItems.CaseSensitive := False;
@@ -422,6 +447,8 @@ begin
   IncludeSubfolders := True;
   ShuffleOrder := True;
   TransitionStyle := wtRainMelt;
+  EnabledTransitions.Add(TransitionToStr(wtRainMelt));
+  RandomTransition := False;
   TransitionDurationMs := 1800;
   MultiMonitorMode := mmPrimary;
 
@@ -470,6 +497,7 @@ end;
 destructor TWallCycleConfig.Destroy;
 begin
   BlacklistedItems.Free;
+  EnabledTransitions.Free;
   Sources.Free;
   inherited Destroy;
 end;
@@ -667,15 +695,48 @@ begin
   end;
 end;
 
+function TWallCycleConfig.ResolveNextTransition(var SeqIdx: Integer): TWallpaperTransition;
+var
+  T: TWallpaperTransition;
+  ActiveList: array of TWallpaperTransition;
+  Count: Integer;
+begin
+  SetLength(ActiveList, 0);
+  Count := 0;
+  for T := wtFade to wtShatteredGlass do
+  begin
+    if EnabledTransitions.IndexOf(TransitionToStr(T)) >= 0 then
+    begin
+      SetLength(ActiveList, Count + 1);
+      ActiveList[Count] := T;
+      Inc(Count);
+    end;
+  end;
+
+  if Count = 0 then
+    Exit(wtNone);
+  if Count = 1 then
+    Exit(ActiveList[0]);
+
+  if RandomTransition then
+    Result := ActiveList[Random(Count)]
+  else
+  begin
+    Result := ActiveList[SeqIdx mod Count];
+    SeqIdx := (SeqIdx + 1) mod Count;
+  end;
+end;
+
 procedure TWallCycleConfig.Load;
 var
-  Path, ItemStr: string;
+  Path, ItemStr, LegacyTrans: string;
   FS: TFileStream;
   Data: TJSONData;
   Obj, SrcObj: TJSONObject;
   Arr: TJSONArray;
   I, LegacySize: Integer;
   LegacyFont: string;
+  T: TWallpaperTransition;
 begin
   Path := GetConfigFilePath;
   if not FileExists(Path) then Exit;
@@ -691,7 +752,51 @@ begin
     if IntervalMinutes < 1 then IntervalMinutes := 1;
     IncludeSubfolders := Obj.Get('includeSubfolders', IncludeSubfolders);
     ShuffleOrder := Obj.Get('shuffleOrder', ShuffleOrder);
-    TransitionStyle := StrToTransition(Obj.Get('transitionStyle', TransitionToStr(TransitionStyle)));
+    RandomTransition := Obj.Get('randomTransition', RandomTransition);
+
+    Arr := Obj.Get('enabledTransitions', TJSONArray(nil));
+    if Arr <> nil then
+    begin
+      EnabledTransitions.Clear;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        ItemStr := LowerCase(Trim(Arr.Strings[I]));
+        if (ItemStr = '') or (ItemStr = 'none') or (ItemStr = 'random') or (ItemStr = 'sequential') then
+          Continue;
+        T := StrToTransition(ItemStr);
+        if TransitionToStr(T) = ItemStr then
+          EnabledTransitions.Add(ItemStr);
+      end;
+    end
+    else
+    begin
+      LegacyTrans := LowerCase(Trim(Obj.Get('transitionStyle', '')));
+      if LegacyTrans <> '' then
+      begin
+        EnabledTransitions.Clear;
+        if LegacyTrans = 'none' then
+          RandomTransition := False
+        else if (LegacyTrans = 'random') or (LegacyTrans = 'sequential') then
+        begin
+          for T := wtFade to wtShatteredGlass do
+            EnabledTransitions.Add(TransitionToStr(T));
+          RandomTransition := (LegacyTrans = 'random');
+        end
+        else
+        begin
+          T := StrToTransition(LegacyTrans);
+          if T <> wtNone then
+            EnabledTransitions.Add(TransitionToStr(T));
+          RandomTransition := False;
+        end;
+      end;
+    end;
+
+    if EnabledTransitions.Count = 0 then
+      TransitionStyle := wtNone
+    else
+      TransitionStyle := StrToTransition(EnabledTransitions[0]);
+
     TransitionDurationMs := Obj.Get('transitionDurationMs', TransitionDurationMs);
     if TransitionDurationMs < 200 then TransitionDurationMs := 200;
     if TransitionDurationMs > 10000 then TransitionDurationMs := 10000;
@@ -805,7 +910,21 @@ begin
     Obj.Add('intervalMinutes', IntervalMinutes);
     Obj.Add('includeSubfolders', IncludeSubfolders);
     Obj.Add('shuffleOrder', ShuffleOrder);
-    Obj.Add('transitionStyle', TransitionToStr(TransitionStyle));
+    if EnabledTransitions.Count = 0 then
+      Obj.Add('transitionStyle', 'none')
+    else if EnabledTransitions.Count = 1 then
+      Obj.Add('transitionStyle', EnabledTransitions[0])
+    else if RandomTransition then
+      Obj.Add('transitionStyle', 'random')
+    else
+      Obj.Add('transitionStyle', 'sequential');
+
+    Arr := TJSONArray.Create;
+    for I := 0 to EnabledTransitions.Count - 1 do
+      if Trim(EnabledTransitions[I]) <> '' then
+        Arr.Add(EnabledTransitions[I]);
+    Obj.Add('enabledTransitions', Arr);
+    Obj.Add('randomTransition', RandomTransition);
     Obj.Add('transitionDurationMs', TransitionDurationMs);
     Obj.Add('multiMonitorMode', MultiMonitorToStr(MultiMonitorMode));
 

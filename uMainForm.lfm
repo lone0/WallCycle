@@ -21,7 +21,7 @@ object MainForm: TMainForm
     TabIndex = 0
     TabOrder = 0
     object TabSources: TTabSheet
-      Caption = 'Image Sources & Slideshow'
+      Caption = 'Image Sources'
       ClientHeight = 665
       ClientWidth = 790
       object LblSources: TLabel
@@ -33,10 +33,10 @@ object MainForm: TMainForm
       end
       object CheckListSources: TCheckListBox
         Left = 16
-        Height = 112
-        Top = 34
+        Height = 250
+        Top = 36
         Width = 578
-        Anchors = [akTop, akLeft, akRight]
+        Anchors = [akTop, akLeft, akRight, akBottom]
         ItemHeight = 0
         TabOrder = 0
         TopIndex = -1
@@ -46,7 +46,7 @@ object MainForm: TMainForm
       object BtnAddFolder: TButton
         Left = 610
         Height = 32
-        Top = 34
+        Top = 36
         Width = 164
         Anchors = [akTop, akRight]
         Caption = 'Add PC Folder...'
@@ -56,7 +56,7 @@ object MainForm: TMainForm
       object BtnRemoveSource: TButton
         Left = 610
         Height = 32
-        Top = 74
+        Top = 76
         Width = 164
         Anchors = [akTop, akRight]
         Caption = 'Remove Selected'
@@ -66,23 +66,43 @@ object MainForm: TMainForm
       object BtnScanAllSources: TButton
         Left = 610
         Height = 32
-        Top = 114
+        Top = 116
         Width = 164
         Anchors = [akTop, akRight]
         Caption = 'Scan Sources Now'
         TabOrder = 3
         OnClick = BtnScanAllSourcesClick
       end
+      object ChkSubfolders: TCheckBox
+        Left = 16
+        Height = 25
+        Top = 294
+        Width = 165
+        Anchors = [akLeft, akBottom]
+        Caption = 'Include subfolders'
+        TabOrder = 4
+      end
+      object ChkDailyRecheck: TCheckBox
+        Left = 200
+        Height = 25
+        Top = 294
+        Width = 230
+        Anchors = [akLeft, akBottom]
+        Caption = 'Auto-recheck sources daily'
+        Checked = True
+        State = cbChecked
+        TabOrder = 5
+      end
       object GrpWallHavenAdd: TGroupBox
         Left = 16
-        Height = 176
-        Top = 154
+        Height = 178
+        Top = 326
         Width = 758
-        Anchors = [akTop, akLeft, akRight]
+        Anchors = [akLeft, akRight, akBottom]
         Caption = 'Add or Update WallHaven.cc Sources (click a feed above to edit)'
-        ClientHeight = 145
+        ClientHeight = 147
         ClientWidth = 754
-        TabOrder = 4
+        TabOrder = 6
         object LblQuery: TLabel
           Left = 12
           Height = 21
@@ -311,14 +331,14 @@ object MainForm: TMainForm
       end
       object GrpDarkFilter: TGroupBox
         Left = 16
-        Height = 132
-        Top = 338
+        Height = 136
+        Top = 512
         Width = 758
-        Anchors = [akTop, akLeft, akRight]
+        Anchors = [akLeft, akRight, akBottom]
         Caption = 'Universal Luminance Filter (Local PC Images + WallHaven.cc)'
-        ClientHeight = 101
+        ClientHeight = 105
         ClientWidth = 754
-        TabOrder = 5
+        TabOrder = 7
         object ChkDarkFilter: TCheckBox
           Left = 12
           Height = 25
@@ -374,191 +394,207 @@ object MainForm: TMainForm
           TabOrder = 3
         end
       end
-      object ChkSubfolders: TCheckBox
+    end
+    object TabSlideshow: TTabSheet
+      Caption = 'Slideshow & Transitions'
+      ClientHeight = 665
+      ClientWidth = 790
+      object GrpSlideshowSettings: TGroupBox
         Left = 16
-        Height = 25
-        Top = 480
-        Width = 155
-        Caption = 'Include subfolders'
-        TabOrder = 6
-      end
-      object ChkShuffle: TCheckBox
-        Left = 192
-        Height = 25
-        Top = 480
-        Width = 117
-        Caption = 'Shuffle order'
-        TabOrder = 7
-      end
-      object ChkDailyRecheck: TCheckBox
-        Left = 328
-        Height = 25
-        Top = 480
-        Width = 212
-        Caption = 'Auto-recheck sources daily'
-        Checked = True
-        State = cbChecked
-        TabOrder = 8
-      end
-      object LblInterval: TLabel
-        Left = 548
-        Height = 21
-        Top = 483
-        Width = 99
-        Caption = 'Interval (min):'
-      end
-      object SpinIntervalMin: TSpinEdit
-        Left = 686
-        Height = 34
-        Top = 478
-        Width = 86
-        MaxValue = 1440
-        MinValue = 1
-        TabOrder = 9
-        Value = 15
-      end
-      object LblTransition: TLabel
-        Left = 16
-        Height = 21
-        Top = 519
-        Width = 74
-        Caption = 'Transition:'
-      end
-      object ComboTransition: TComboBox
-        Left = 94
-        Height = 35
-        Top = 514
-        Width = 188
-        ItemHeight = 28
-        Items.Strings = (
-          'Random'
-          'Sequential (all)'
-          'None (instant)'
-          'Crossfade (Fade)'
-          'Wipe'
-          'Slide Left'
-          'Slide Right'
-          'Expand from Center'
-          'Film Burn (GLSL)'
-          'Natural Wave (GLSL)'
-          'Rain Melt (GLSL)'
-          'Ink Dissolve (GLSL)'
-          'Prism Wipe (GLSL)'
-          'Earthquake Collapse (GLSL)'
-          'Puzzle Build (GLSL)'
-          'Kaleido Prism (GLSL)'
-          'Bioluminescent Spores (GLSL)'
-          'Shattered Glass (GLSL)'
-        )
-        Style = csDropDownList
-        TabOrder = 10
-        OnChange = TransitionControlChange
-      end
-      object LblTransitionDur: TLabel
-        Left = 290
-        Height = 21
-        Top = 519
-        Width = 94
-        Caption = 'Duration (ms):'
-      end
-      object SpinTransitionMs: TSpinEdit
-        Left = 386
-        Height = 34
-        Top = 514
-        Width = 70
-        Increment = 100
-        MaxValue = 10000
-        MinValue = 200
-        TabOrder = 11
-        Value = 1800
-        OnChange = TransitionControlChange
-      end
-      object LblMultiMonitor: TLabel
-        Left = 466
-        Height = 21
-        Top = 519
-        Width = 68
-        Caption = 'Monitors:'
-      end
-      object ComboMultiMonitor: TComboBox
-        Left = 540
-        Height = 35
-        Top = 514
-        Width = 234
+        Height = 118
+        Top = 12
+        Width = 758
         Anchors = [akTop, akLeft, akRight]
-        ItemHeight = 28
-        Items.Strings = (
-          'Primary (Mirror)'
-          'Per-Monitor (Distinct)'
-          'Span All Displays'
-        )
-        Style = csDropDownList
-        TabOrder = 12
+        Caption = 'Slideshow Timing & Multi-Monitor Display'
+        ClientHeight = 88
+        ClientWidth = 754
+        TabOrder = 0
+        object ChkShuffle: TCheckBox
+          Left = 12
+          Height = 25
+          Top = 10
+          Width = 130
+          Caption = 'Shuffle order'
+          TabOrder = 0
+        end
+        object LblInterval: TLabel
+          Left = 168
+          Height = 21
+          Top = 13
+          Width = 99
+          Caption = 'Interval (min):'
+        end
+        object SpinIntervalMin: TSpinEdit
+          Left = 276
+          Height = 34
+          Top = 8
+          Width = 84
+          MaxValue = 1440
+          MinValue = 1
+          TabOrder = 1
+          Value = 15
+        end
+        object LblTransitionDur: TLabel
+          Left = 396
+          Height = 21
+          Top = 13
+          Width = 94
+          Caption = 'Duration (ms):'
+        end
+        object SpinTransitionMs: TSpinEdit
+          Left = 502
+          Height = 34
+          Top = 8
+          Width = 88
+          Increment = 100
+          MaxValue = 10000
+          MinValue = 200
+          TabOrder = 2
+          Value = 1800
+          OnChange = TransitionControlChange
+        end
+        object LblMultiMonitor: TLabel
+          Left = 12
+          Height = 21
+          Top = 51
+          Width = 68
+          Caption = 'Monitors:'
+        end
+        object ComboMultiMonitor: TComboBox
+          Left = 96
+          Height = 35
+          Top = 46
+          Width = 280
+          ItemHeight = 28
+          Items.Strings = (
+            'Primary (Mirror)'
+            'Per-Monitor (Distinct)'
+            'Span All Displays'
+          )
+          Style = csDropDownList
+          TabOrder = 3
+        end
+      end
+      object GrpTransitions: TGroupBox
+        Left = 16
+        Height = 462
+        Top = 136
+        Width = 758
+        Anchors = [akTop, akLeft, akRight, akBottom]
+        Caption = 'Transition Effects Checklist (0 = Instant · 1 = Fixed · 2+ = Sequential or Random)'
+        ClientHeight = 432
+        ClientWidth = 754
+        TabOrder = 1
+        object ChkRandomTransition: TCheckBox
+          Left = 12
+          Height = 25
+          Top = 10
+          Width = 280
+          Caption = 'Randomize between checked effects'
+          TabOrder = 0
+          OnChange = TransitionControlChange
+        end
+        object BtnSelectAllTransitions: TButton
+          Left = 486
+          Height = 30
+          Top = 6
+          Width = 118
+          Anchors = [akTop, akRight]
+          Caption = 'Select All'
+          TabOrder = 1
+          OnClick = BtnSelectAllTransitionsClick
+        end
+        object BtnClearTransitions: TButton
+          Left = 612
+          Height = 30
+          Top = 6
+          Width = 130
+          Anchors = [akTop, akRight]
+          Caption = 'Clear All (None)'
+          TabOrder = 2
+          OnClick = BtnClearTransitionsClick
+        end
+        object LblTransitionModeHint: TLabel
+          Left = 12
+          Height = 20
+          Top = 40
+          Width = 730
+          Anchors = [akTop, akLeft, akRight]
+          AutoSize = False
+          Caption = 'Mode: Fixed effect'
+        end
+        object CheckListTransitions: TCheckListBox
+          Left = 12
+          Height = 356
+          Top = 64
+          Width = 730
+          Anchors = [akTop, akLeft, akRight, akBottom]
+          ItemHeight = 0
+          TabOrder = 3
+          TopIndex = -1
+          OnClickCheck = TransitionControlChange
+        end
       end
       object BtnPrevWallpaper: TButton
         Left = 16
         Height = 34
-        Top = 554
+        Top = 610
         Width = 104
+        Anchors = [akLeft, akBottom]
         Caption = 'Previous'
-        TabOrder = 13
+        TabOrder = 2
         OnClick = BtnPrevWallpaperClick
       end
       object BtnPauseResume: TButton
         Left = 126
         Height = 34
-        Top = 554
+        Top = 610
         Width = 140
+        Anchors = [akLeft, akBottom]
         Caption = 'Pause Slideshow'
-        TabOrder = 14
+        TabOrder = 3
         OnClick = BtnPauseResumeClick
       end
       object BtnNextWallpaper: TButton
         Left = 272
         Height = 34
-        Top = 554
+        Top = 610
         Width = 92
+        Anchors = [akLeft, akBottom]
         Caption = 'Next'
-        TabOrder = 15
+        TabOrder = 4
         OnClick = BtnNextWallpaperClick
       end
       object BtnFavorite: TButton
         Left = 372
         Height = 34
-        Top = 554
+        Top = 610
         Width = 122
+        Anchors = [akLeft, akBottom]
         Caption = 'Save Favorite'
-        TabOrder = 16
+        TabOrder = 5
         OnClick = BtnFavoriteClick
       end
       object BtnBlacklist: TButton
         Left = 500
         Height = 34
-        Top = 554
+        Top = 610
         Width = 104
+        Anchors = [akLeft, akBottom]
         Caption = 'Blacklist'
-        TabOrder = 17
+        TabOrder = 6
         OnClick = BtnBlacklistClick
       end
       object BtnOpenWallHavenPage: TButton
         Left = 612
         Height = 34
-        Top = 554
+        Top = 610
         Width = 162
-        Anchors = [akTop, akRight]
+        Anchors = [akRight, akBottom]
         Caption = 'WallHaven.cc Info'
         Enabled = False
-        TabOrder = 18
+        TabOrder = 7
         OnClick = MnuOpenWallHavenPageClick
-      end
-      object LblCurrentFile: TLabel
-        Left = 16
-        Height = 17
-        Top = 598
-        Width = 758
-        Anchors = [akTop, akLeft, akRight]
-        AutoSize = False
-        Caption = 'Active wallpaper: none'
       end
     end
     object TabOverlay: TTabSheet
@@ -907,6 +943,15 @@ object MainForm: TMainForm
         TabOrder = 8
       end
     end
+  end
+  object LblCurrentFile: TLabel
+    Left = 16
+    Height = 20
+    Top = 730
+    Width = 600
+    Anchors = [akLeft, akRight, akBottom]
+    AutoSize = False
+    Caption = 'Active wallpaper: none'
   end
   object BtnSavePrefs: TButton
     Left = 628

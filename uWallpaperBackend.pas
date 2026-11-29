@@ -49,32 +49,59 @@ uses
 
 {$IFDEF UNIX}
 function ExecCmd(const Exe: string; const Params: array of string;
-  out OutputStr: string; WaitExit: Boolean = True): Boolean;
+  out OutputStr: string; WaitExit: Boolean = True; TimeoutMs: Integer = 5000): Boolean;
 var
   P: TProcess;
-  I: Integer;
-  S: TStringList;
+  I, BytesRead: Integer;
+  MS: TMemoryStream;
+  Buf: array[0..4095] of Byte;
+  StartTick: QWord;
 begin
   Result := False;
   OutputStr := '';
   if Exe = '' then Exit;
 
   P := TProcess.Create(nil);
-  S := TStringList.Create;
+  MS := TMemoryStream.Create;
   try
     P.Executable := Exe;
     for I := Low(Params) to High(Params) do
       P.Parameters.Add(Params[I]);
     if WaitExit then
-      P.Options := [poWaitOnExit, poUsePipes, poStderrToOutPut]
+      P.Options := [poUsePipes, poStderrToOutPut, poNoConsole]
     else
       P.Options := [poNoConsole];
     try
       P.Execute;
       if WaitExit then
       begin
-        S.LoadFromStream(P.Output);
-        OutputStr := Trim(S.Text);
+        StartTick := GetTickCount64;
+        while P.Running or (P.Output.NumBytesAvailable > 0) do
+        begin
+          if P.Output.NumBytesAvailable > 0 then
+          begin
+            BytesRead := P.Output.Read(Buf, SizeOf(Buf));
+            if BytesRead > 0 then
+              MS.WriteBuffer(Buf, BytesRead);
+          end
+          else
+          begin
+            if (TimeoutMs > 0) and ((GetTickCount64 - StartTick) >= QWord(TimeoutMs)) then
+            begin
+              if P.Running then P.Terminate(1);
+              OutputStr := 'Command timed out';
+              Exit(False);
+            end;
+            Sleep(10);
+          end;
+        end;
+        if MS.Size > 0 then
+        begin
+          SetLength(OutputStr, MS.Size);
+          MS.Position := 0;
+          MS.ReadBuffer(OutputStr[1], MS.Size);
+          OutputStr := Trim(OutputStr);
+        end;
         Result := (P.ExitStatus = 0);
       end
       else
@@ -87,7 +114,7 @@ begin
       end;
     end;
   finally
-    S.Free;
+    MS.Free;
     P.Free;
   end;
 end;
@@ -189,7 +216,6 @@ begin
     wtLeft: Result := 'left';
     wtRight: Result := 'right';
     wtCenter: Result := 'center';
-    wtRandom: Result := 'any';
   else
     Result := 'fade';
   end;
@@ -962,7 +988,7 @@ begin
   if GetEnvironmentVariable('HYPRLAND_INSTANCE_SIGNATURE') <> '' then
   begin
     Exe := FindExe('hyprctl');
-    if (Exe <> '') and ExecCmd(Exe, ['activewindow', '-j'], OutStr) then
+    if (Exe <> '') and ExecCmd(Exe, ['activewindow', '-j'], OutStr, True, 1200) then
     begin
       if (Pos('"fullscreen": 1', OutStr) > 0) or (Pos('"fullscreen": 2', OutStr) > 0) or
          (Pos('"fullscreen":1', OutStr) > 0) or (Pos('"fullscreen":2', OutStr) > 0) or
@@ -975,7 +1001,7 @@ begin
   if GetEnvironmentVariable('SWAYSOCK') <> '' then
   begin
     Exe := FindExe('swaymsg');
-    if (Exe <> '') and ExecCmd(Exe, ['-t', 'get_tree'], OutStr) then
+    if (Exe <> '') and ExecCmd(Exe, ['-t', 'get_tree'], OutStr, True, 1200) then
     begin
       if (Pos('"fullscreen_mode": 1', OutStr) > 0) or (Pos('"fullscreen_mode":1', OutStr) > 0) then
         Exit(True);
@@ -986,7 +1012,7 @@ begin
   if (GetEnvironmentVariable('DISPLAY') <> '') and (GetEnvironmentVariable('WAYLAND_DISPLAY') = '') then
   begin
     Exe := FindExe('xprop');
-    if (Exe <> '') and ExecCmd(Exe, ['-root', '_NET_ACTIVE_WINDOW'], OutStr) then
+    if (Exe <> '') and ExecCmd(Exe, ['-root', '_NET_ACTIVE_WINDOW'], OutStr, True, 1200) then
     begin
       P := Pos('0x', OutStr);
       if P > 0 then
@@ -995,7 +1021,7 @@ begin
         Q := Pos(',', WinId);
         if Q > 0 then WinId := Trim(Copy(WinId, 1, Q - 1));
         if (WinId <> '') and (WinId <> '0x0') and
-           ExecCmd(Exe, ['-id', WinId, '_NET_WM_STATE'], OutStr) then
+           ExecCmd(Exe, ['-id', WinId, '_NET_WM_STATE'], OutStr, True, 1200) then
         begin
           if Pos('_NET_WM_STATE_FULLSCREEN', OutStr) > 0 then
             Exit(True);

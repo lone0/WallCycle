@@ -7,7 +7,7 @@ interface
 
 {$IFDEF LINUX}
 uses
-  SysUtils, ctypes, dynlibs, GL, GLExt;
+  BaseUnix, SysUtils, ctypes, dynlibs, GL, GLExt;
 
 { Initializes a native Wayland EGL surface via zwlr_layer_shell_v1 on the
   BACKGROUND layer (-1 exclusive zone), isolated on its own wl_display socket
@@ -16,7 +16,7 @@ uses
 function InitWaylandBackgroundSurface(out AWidth, AHeight: Integer): Boolean;
 function GetWaylandSurfaceSize(out AWidth, AHeight: Integer): Boolean;
 function GetWaylandLastError: string;
-procedure SwapWaylandEGLBuffers;
+function SwapWaylandEGLBuffers: Boolean;
 function PlatformPollEvents: Boolean;
 procedure ShutdownWaylandLayer;
 {$ENDIF}
@@ -136,6 +136,8 @@ var
   wl_display_dispatch_pending: function(dpy: Pwl_display): cint; cdecl;
   wl_display_flush: function(dpy: Pwl_display): cint; cdecl;
   wl_display_roundtrip: function(dpy: Pwl_display): cint; cdecl;
+  wl_display_get_error: function(dpy: Pwl_display): cint; cdecl;
+  wl_display_get_fd: function(dpy: Pwl_display): cint; cdecl;
   wl_proxy_add_listener: function(proxy: Pwl_proxy; impl: Pointer; data: Pointer): cint; cdecl;
   wl_proxy_destroy: procedure(proxy: Pwl_proxy); cdecl;
 
@@ -352,6 +354,8 @@ begin
   Pointer(wl_display_dispatch_pending) := LoadSym(LibWL, 'wl_display_dispatch_pending');
   Pointer(wl_display_flush) := LoadSym(LibWL, 'wl_display_flush');
   Pointer(wl_display_roundtrip) := LoadSym(LibWL, 'wl_display_roundtrip');
+  Pointer(wl_display_get_error) := LoadSym(LibWL, 'wl_display_get_error');
+  Pointer(wl_display_get_fd) := LoadSym(LibWL, 'wl_display_get_fd');
   Pointer(wl_proxy_add_listener) := LoadSym(LibWL, 'wl_proxy_add_listener');
   Pointer(wl_proxy_destroy) := LoadSym(LibWL, 'wl_proxy_destroy');
 
@@ -537,8 +541,11 @@ begin
     Exit;
   end;
 
+  // Swap interval 0 prevents eglSwapBuffers from blocking forever waiting for
+  // wl_surface.frame when the display blanks, locks, or suspends. Frame rate
+  // is paced cleanly by Sleep() inside TLiveWallpaperThread.
   if Assigned(eglSwapInterval) then
-    eglSwapInterval(GEGLDisplay, 1);
+    eglSwapInterval(GEGLDisplay, 0);
 
   Load_GL_version_3_3();
   // On Wayland EGL, Load_GL_version_3_3 (glX-based) leaves pointers nil:
@@ -588,18 +595,47 @@ begin
   Result := (GWLEglWin <> nil) and (AWidth > 0) and (AHeight > 0);
 end;
 
-procedure SwapWaylandEGLBuffers;
+function SwapWaylandEGLBuffers: Boolean;
 begin
+  Result := True;
   if (GEGLDisplay <> nil) and (GEGLSurface <> nil) then
-    eglSwapBuffers(GEGLDisplay, GEGLSurface);
+  begin
+    if eglSwapBuffers(GEGLDisplay, GEGLSurface) = 0 then
+    begin
+      GClosedRequested := True;
+      Exit(False);
+    end;
+  end;
   if (GWLDisplay <> nil) and Assigned(wl_display_flush) then
     wl_display_flush(GWLDisplay);
 end;
 
 function PlatformPollEvents: Boolean;
+var
+  Pfd: TPollFd;
 begin
-  if (GWLDisplay = nil) or (not Assigned(wl_display_dispatch_pending)) then
+  if (GWLDisplay = nil) or GClosedRequested or (not Assigned(wl_display_dispatch_pending)) then
     Exit(False);
+
+  if Assigned(wl_display_get_error) and (wl_display_get_error(GWLDisplay) <> 0) then
+  begin
+    GClosedRequested := True;
+    Exit(False);
+  end;
+
+  if Assigned(wl_display_get_fd) then
+  begin
+    Pfd.fd := wl_display_get_fd(GWLDisplay);
+    Pfd.events := POLLERR or POLLHUP;
+    Pfd.revents := 0;
+    if (Pfd.fd >= 0) and (fpPoll(@Pfd, 1, 0) > 0) and
+       ((Pfd.revents and (POLLERR or POLLHUP or POLLNVAL)) <> 0) then
+    begin
+      GClosedRequested := True;
+      Exit(False);
+    end;
+  end;
+
   Result := (not GClosedRequested) and (wl_display_dispatch_pending(GWLDisplay) >= 0);
 end;
 

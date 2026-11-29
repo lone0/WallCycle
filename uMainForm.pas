@@ -14,6 +14,7 @@ type
   TMainForm = class(TForm)
     PageControl1: TPageControl;
     TabSources: TTabSheet;
+    TabSlideshow: TTabSheet;
     TabOverlay: TTabSheet;
     TabSystem: TTabSheet;
 
@@ -23,6 +24,8 @@ type
     BtnAddFolder: TButton;
     BtnRemoveSource: TButton;
     BtnScanAllSources: TButton;
+    ChkSubfolders: TCheckBox;
+    ChkDailyRecheck: TCheckBox;
 
     GrpWallHavenAdd: TGroupBox;
     LblQuery: TLabel;
@@ -58,17 +61,23 @@ type
     LblIconLum: TLabel;
     TrackIconLum: TTrackBar;
 
-    ChkSubfolders: TCheckBox;
+    // Slideshow & Transitions tab controls
+    GrpSlideshowSettings: TGroupBox;
     ChkShuffle: TCheckBox;
-    ChkDailyRecheck: TCheckBox;
     LblInterval: TLabel;
     SpinIntervalMin: TSpinEdit;
-    LblTransition: TLabel;
-    ComboTransition: TComboBox;
     LblTransitionDur: TLabel;
     SpinTransitionMs: TSpinEdit;
     LblMultiMonitor: TLabel;
     ComboMultiMonitor: TComboBox;
+
+    GrpTransitions: TGroupBox;
+    ChkRandomTransition: TCheckBox;
+    BtnSelectAllTransitions: TButton;
+    BtnClearTransitions: TButton;
+    LblTransitionModeHint: TLabel;
+    CheckListTransitions: TCheckListBox;
+
     BtnPrevWallpaper: TButton;
     BtnPauseResume: TButton;
     BtnNextWallpaper: TButton;
@@ -162,6 +171,8 @@ type
     procedure BtnSavePrefsClick(Sender: TObject);
     procedure ChkAutoStartChange(Sender: TObject);
     procedure TransitionControlChange(Sender: TObject);
+    procedure BtnSelectAllTransitionsClick(Sender: TObject);
+    procedure BtnClearTransitionsClick(Sender: TObject);
     procedure TrackMaxLumChange(Sender: TObject);
     procedure TrackIconLumChange(Sender: TObject);
     procedure TickTimerTimer(Sender: TObject);
@@ -191,6 +202,7 @@ type
     FSmartPauseReason: string;
     FLastSmartCheckTime: TDateTime;
     FAllowClose: Boolean;
+    FTickBusy: Boolean;
     FAutoSelectOnReady: Boolean;
     FLoadingUI: Boolean;
     FTransitionToken: Integer;
@@ -204,6 +216,8 @@ type
     function ShouldUseLiveEngine: Boolean;
     procedure SyncLiveEngineLifecycle(ForceRestartIfFailed: Boolean = False);
     procedure PollLiveEngineStatus;
+    procedure PopulateTransitionChecklist;
+    procedure UpdateTransitionModeUI;
     procedure SyncChecklistFromConfig;
     procedure LoadUIToConfig;
     procedure ConfigToUI;
@@ -485,6 +499,7 @@ begin
   FMonitorImages := TStringList.Create;
   FCurrentIndex := -1;
   FToggleSlot := 0;
+  FSequentialTransIdx := 0;
   FRemainingSeconds := FConfig.IntervalMinutes * 60;
   FLastTickTime := Now;
   FLastMinuteRendered := 99;
@@ -493,6 +508,7 @@ begin
   FSmartPauseReason := '';
   FLastSmartCheckTime := 0;
   FAllowClose := False;
+  FTickBusy := False;
   FAutoSelectOnReady := False;
   FLoadingUI := False;
   FTransitionToken := 0;
@@ -503,6 +519,7 @@ begin
 
   Randomize;
   PopulateSystemFonts;
+  PopulateTransitionChecklist;
   ConfigToUI;
   LblDetectedDE.Caption := 'Detected environment: ' + DetectDesktopEnvironment(FConfig.LinuxBackend);
 
@@ -533,6 +550,8 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  FAllowClose := True;
+  Inc(FTransitionToken);
   TickTimer.Enabled := False;
   StopWallHavenFetch;
   StopAsyncScan;
@@ -656,6 +675,51 @@ begin
     MemoLog.Lines.Delete(0);
 end;
 
+procedure TMainForm.PopulateTransitionChecklist;
+var
+  T: TWallpaperTransition;
+begin
+  CheckListTransitions.Items.BeginUpdate;
+  try
+    CheckListTransitions.Items.Clear;
+    for T := wtFade to wtShatteredGlass do
+      CheckListTransitions.Items.Add(TransitionLabel(T));
+  finally
+    CheckListTransitions.Items.EndUpdate;
+  end;
+end;
+
+procedure TMainForm.UpdateTransitionModeUI;
+var
+  I, CheckedCount: Integer;
+  SingleName: string;
+begin
+  CheckedCount := 0;
+  SingleName := '';
+  for I := 0 to CheckListTransitions.Items.Count - 1 do
+  begin
+    if CheckListTransitions.Checked[I] then
+    begin
+      Inc(CheckedCount);
+      if CheckedCount = 1 then
+        SingleName := CheckListTransitions.Items[I];
+    end;
+  end;
+
+  ChkRandomTransition.Enabled := CheckedCount >= 2;
+  BtnClearTransitions.Enabled := CheckedCount > 0;
+  BtnSelectAllTransitions.Enabled := CheckedCount < CheckListTransitions.Items.Count;
+
+  if CheckedCount = 0 then
+    LblTransitionModeHint.Caption := 'Mode: Immediate change (no transition selected)'
+  else if CheckedCount = 1 then
+    LblTransitionModeHint.Caption := 'Mode: Fixed effect — ' + SingleName
+  else if ChkRandomTransition.Checked then
+    LblTransitionModeHint.Caption := Format('Mode: Random pick across %d selected effects', [CheckedCount])
+  else
+    LblTransitionModeHint.Caption := Format('Mode: Sequential cycle across %d selected effects', [CheckedCount]);
+end;
+
 procedure TMainForm.SyncChecklistFromConfig;
 var
   I: Integer;
@@ -718,6 +782,9 @@ begin
 end;
 
 procedure TMainForm.ConfigToUI;
+var
+  I: Integer;
+  T: TWallpaperTransition;
 begin
   FLoadingUI := True;
   try
@@ -725,7 +792,14 @@ begin
     ChkSubfolders.Checked := FConfig.IncludeSubfolders;
     ChkShuffle.Checked := FConfig.ShuffleOrder;
     SpinIntervalMin.Value := FConfig.IntervalMinutes;
-    ComboTransition.ItemIndex := EnsureRange(Ord(FConfig.TransitionStyle), 0, ComboTransition.Items.Count - 1);
+    for I := 0 to CheckListTransitions.Items.Count - 1 do
+    begin
+      T := TWallpaperTransition(Ord(wtFade) + I);
+      CheckListTransitions.Checked[I] :=
+        FConfig.EnabledTransitions.IndexOf(TransitionToStr(T)) >= 0;
+    end;
+    ChkRandomTransition.Checked := FConfig.RandomTransition;
+    UpdateTransitionModeUI;
     SpinTransitionMs.Value := EnsureRange(FConfig.TransitionDurationMs,
       SpinTransitionMs.MinValue, SpinTransitionMs.MaxValue);
     ComboMultiMonitor.ItemIndex := EnsureRange(Ord(FConfig.MultiMonitorMode), 0, ComboMultiMonitor.Items.Count - 1);
@@ -806,8 +880,17 @@ begin
   FConfig.IncludeSubfolders := ChkSubfolders.Checked;
   FConfig.ShuffleOrder := ChkShuffle.Checked;
   FConfig.IntervalMinutes := SpinIntervalMin.Value;
-  if ComboTransition.ItemIndex >= 0 then
-    FConfig.TransitionStyle := TWallpaperTransition(ComboTransition.ItemIndex);
+  FConfig.EnabledTransitions.Clear;
+  for I := 0 to CheckListTransitions.Items.Count - 1 do
+  begin
+    if CheckListTransitions.Checked[I] then
+      FConfig.EnabledTransitions.Add(TransitionToStr(TWallpaperTransition(Ord(wtFade) + I)));
+  end;
+  FConfig.RandomTransition := ChkRandomTransition.Checked;
+  if FConfig.EnabledTransitions.Count = 0 then
+    FConfig.TransitionStyle := wtNone
+  else
+    FConfig.TransitionStyle := StrToTransition(FConfig.EnabledTransitions[0]);
   FConfig.TransitionDurationMs := SpinTransitionMs.Value;
   if ComboMultiMonitor.ItemIndex >= 0 then
     FConfig.MultiMonitorMode := TMultiMonitorMode(ComboMultiMonitor.ItemIndex);
@@ -1255,6 +1338,8 @@ begin
   for I := 0 to FMonitorImages.Count - 1 do
     CurMonArr[I] := FMonitorImages[I];
 
+  ActiveTrans := FConfig.ResolveNextTransition(FSequentialTransIdx);
+
   // Primary GPU path: OpenGL 3.3 Core GLSL Shader Engine (60 FPS)
   if ShouldUseLiveEngine and WaitForLiveEngineReady(2500) and IsLiveEngineReady then
   begin
@@ -1272,36 +1357,6 @@ begin
 
     if Length(NextTex.RGB) > 0 then
     begin
-      ActiveTrans := FConfig.TransitionStyle;
-      if (ActiveTrans = wtRandom) or (ActiveTrans = wtSequential) then
-      begin
-        if ActiveTrans = wtRandom then
-          I := Random(15)
-        else
-        begin
-          I := FSequentialTransIdx mod 15;
-          FSequentialTransIdx := (FSequentialTransIdx + 1) mod 15;
-        end;
-        case I of
-          0: ActiveTrans := wtFade;
-          1: ActiveTrans := wtWipe;
-          2: ActiveTrans := wtLeft;
-          3: ActiveTrans := wtRight;
-          4: ActiveTrans := wtCenter;
-          5: ActiveTrans := wtFilmBurn;
-          6: ActiveTrans := wtNaturalWave;
-          7: ActiveTrans := wtRainMelt;
-          8: ActiveTrans := wtInkDissolve;
-          9: ActiveTrans := wtPrismWipe;
-          10: ActiveTrans := wtEarthquakeCollapse;
-          11: ActiveTrans := wtPuzzleBuild;
-          12: ActiveTrans := wtKaleidoPrism;
-          13: ActiveTrans := wtBioluminescentSpores;
-        else
-          ActiveTrans := wtShatteredGlass;
-        end;
-      end;
-
       if (ActiveTrans = wtNone) or (PrevSourceImage = '') or
          SameFileName(PrevSourceImage, FCurrentSourceImage) or (not FileExists(PrevSourceImage)) then
       begin
@@ -1361,9 +1416,9 @@ begin
       Exit;
     end;
     try
-      if BackendHasNativeTransition(FConfig.LinuxBackend) and (FConfig.TransitionStyle <> wtNone) then
+      if BackendHasNativeTransition(FConfig.LinuxBackend) and (ActiveTrans <> wtNone) then
         Res := ApplySystemMultiMonitorWallpapers(OutPaths, FConfig.LinuxBackend,
-          FConfig.MultiMonitorMode, FConfig.TransitionStyle, FConfig.TransitionDurationMs)
+          FConfig.MultiMonitorMode, ActiveTrans, FConfig.TransitionDurationMs)
       else
         Res := ApplySystemMultiMonitorWallpapers(OutPaths, FConfig.LinuxBackend,
           FConfig.MultiMonitorMode, wtNone, 0);
@@ -1386,7 +1441,7 @@ begin
   end;
 
   try
-    if (FConfig.TransitionStyle = wtNone) or (PrevSourceImage = '') or
+    if (ActiveTrans = wtNone) or (PrevSourceImage = '') or
        SameFileName(PrevSourceImage, FCurrentSourceImage) or (not FileExists(PrevSourceImage)) then
     begin
       if RenderWallpaperFromBitmap(NextBmp, RenderDir, False, FToggleSlot, RenderedPath) then
@@ -1406,7 +1461,7 @@ begin
       if RenderWallpaperFromBitmap(NextBmp, RenderDir, False, FToggleSlot, RenderedPath) then
       begin
         Res := ApplySystemWallpaper(RenderedPath, FConfig.LinuxBackend,
-          FConfig.TransitionStyle, FConfig.TransitionDurationMs, FConfig.MultiMonitorMode);
+          ActiveTrans, FConfig.TransitionDurationMs, FConfig.MultiMonitorMode);
         if Res.Success then
           UpdateCurrentStatusUI
         else
@@ -1427,15 +1482,6 @@ begin
           LogMsg('Backend error [' + Res.BackendName + ']: ' + Res.Message);
       end;
       Exit;
-    end;
-
-    ActiveTrans := FConfig.TransitionStyle;
-    if ActiveTrans = wtRandom then
-      ActiveTrans := TWallpaperTransition(Ord(wtFade) + Random(5))
-    else if ActiveTrans = wtSequential then
-    begin
-      ActiveTrans := TWallpaperTransition(Ord(wtFade) + (FSequentialTransIdx mod 5));
-      FSequentialTransIdx := (FSequentialTransIdx + 1) mod 5;
     end;
 
     if (PrevMonList <> nil) and (PrevMonList.Count > 0) then
@@ -1600,48 +1646,68 @@ end;
 procedure TMainForm.TickTimerTimer(Sender: TObject);
 var
   H, M, S, MS: Word;
-  ElapsedSec: Integer;
+  ElapsedSec, ExpectedMaxSec: Integer;
+  ResumedFromSleep: Boolean;
 begin
-  PollLiveEngineStatus;
-  PollScanThread;
-  PollWallHavenFetch;
-  CheckSmartPause;
-
-  if FScanThread <> nil then
-  begin
-    DecodeTime(Now, H, M, S, MS);
-    if (FCurrentSourceImage <> '') and FConfig.OverlayEnabled and
-       (not FSmartPaused) and (M <> FLastMinuteRendered) then
-      ApplyCurrentImageWithOverlay;
-    Exit;
-  end;
-
-  if (not FPaused) and (not FSmartPaused) then
-  begin
+  if FTickBusy or FAllowClose or Application.Terminated then Exit;
+  FTickBusy := True;
+  TickTimer.Enabled := False;
+  try
     ElapsedSec := Max(0, Round((Now - FLastTickTime) * 86400.0));
-    FLastTickTime := Now;
-    Dec(FRemainingSeconds, ElapsedSec);
-    if FRemainingSeconds <= 0 then
+    ExpectedMaxSec := Max(20, (TickTimer.Interval div 1000) + 20);
+    ResumedFromSleep := (FLastTickTime > 0) and (ElapsedSec > ExpectedMaxSec);
+    if ResumedFromSleep then
     begin
-      AdvanceWallpaper(1, True);
+      FLastSmartCheckTime := 0;
+      LogMsg(Format('System resume detected (slept ~%ds): refreshing engine & timers.', [ElapsedSec]));
+      if ShouldUseLiveEngine and (not IsLiveEngineReady) then
+        SyncLiveEngineLifecycle(True);
+    end;
+
+    PollLiveEngineStatus;
+    PollScanThread;
+    PollWallHavenFetch;
+    CheckSmartPause;
+
+    if FAllowClose or Application.Terminated then Exit;
+
+    if FScanThread <> nil then
+    begin
+      DecodeTime(Now, H, M, S, MS);
+      if (FCurrentSourceImage <> '') and FConfig.OverlayEnabled and
+         (not FSmartPaused) and (M <> FLastMinuteRendered) then
+        ApplyCurrentImageWithOverlay;
       Exit;
     end;
-  end
-  else
-    FLastTickTime := Now;
 
-  DecodeTime(Now, H, M, S, MS);
-  if (FCurrentSourceImage <> '') and FConfig.OverlayEnabled and (not FSmartPaused) then
-  begin
-    if FConfig.OverlayShowSeconds or (M <> FLastMinuteRendered) then
-      ApplyCurrentImageWithOverlay;
+    if (not FPaused) and (not FSmartPaused) then
+    begin
+      FLastTickTime := Now;
+      Dec(FRemainingSeconds, ElapsedSec);
+      if FRemainingSeconds <= 0 then
+      begin
+        AdvanceWallpaper(1, True);
+        Exit;
+      end;
+    end
+    else
+      FLastTickTime := Now;
+
+    DecodeTime(Now, H, M, S, MS);
+    if (FCurrentSourceImage <> '') and FConfig.OverlayEnabled and (not FSmartPaused) then
+    begin
+      if FConfig.OverlayShowSeconds or (M <> FLastMinuteRendered) then
+        ApplyCurrentImageWithOverlay;
+    end;
+
+    if (FScanThread = nil) and (FFetchThread = nil) and (not FStartupRecheckPending) and
+       (not FSmartPaused) then
+      CheckDailySourceRecheck(False);
+  finally
+    FTickBusy := False;
+    if (not FAllowClose) and (not Application.Terminated) then
+      ScheduleNextTick;
   end;
-
-  if (FScanThread = nil) and (FFetchThread = nil) and (not FStartupRecheckPending) and
-     (not FSmartPaused) then
-    CheckDailySourceRecheck(False);
-
-  ScheduleNextTick;
 end;
 
 procedure TMainForm.CheckListSourcesClick(Sender: TObject);
@@ -2336,12 +2402,42 @@ begin
 end;
 
 procedure TMainForm.TransitionControlChange(Sender: TObject);
+var
+  I: Integer;
 begin
   if FLoadingUI then Exit;
-  if ComboTransition.ItemIndex >= 0 then
-    FConfig.TransitionStyle := TWallpaperTransition(ComboTransition.ItemIndex);
+  FConfig.EnabledTransitions.Clear;
+  for I := 0 to CheckListTransitions.Items.Count - 1 do
+  begin
+    if CheckListTransitions.Checked[I] then
+      FConfig.EnabledTransitions.Add(TransitionToStr(TWallpaperTransition(Ord(wtFade) + I)));
+  end;
+  FConfig.RandomTransition := ChkRandomTransition.Checked;
+  if FConfig.EnabledTransitions.Count = 0 then
+    FConfig.TransitionStyle := wtNone
+  else
+    FConfig.TransitionStyle := StrToTransition(FConfig.EnabledTransitions[0]);
   FConfig.TransitionDurationMs := EnsureRange(SpinTransitionMs.Value,
     SpinTransitionMs.MinValue, SpinTransitionMs.MaxValue);
+  UpdateTransitionModeUI;
+end;
+
+procedure TMainForm.BtnSelectAllTransitionsClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to CheckListTransitions.Items.Count - 1 do
+    CheckListTransitions.Checked[I] := True;
+  TransitionControlChange(nil);
+end;
+
+procedure TMainForm.BtnClearTransitionsClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to CheckListTransitions.Items.Count - 1 do
+    CheckListTransitions.Checked[I] := False;
+  TransitionControlChange(nil);
 end;
 
 procedure TMainForm.BtnSavePrefsClick(Sender: TObject);
@@ -2440,7 +2536,12 @@ end;
 procedure TMainForm.MnuExitClick(Sender: TObject);
 begin
   FAllowClose := True;
+  Inc(FTransitionToken);
+  TickTimer.Enabled := False;
+  TrayIcon1.Visible := False;
   Close;
+  if not Application.Terminated then
+    Application.Terminate;
 end;
 
 procedure TMainForm.HandleCommandArgs(const Args: array of string;

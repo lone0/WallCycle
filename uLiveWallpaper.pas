@@ -43,6 +43,7 @@ var
   GLock: TCriticalSection = nil;
   GInitEvent: TEvent = nil;
   GCmdEvent: TEvent = nil;
+  GExitEvent: TEvent = nil;
   GThread: TLiveWallpaperThread = nil;
 
   GStatus: TLiveEngineStatus = lesStopped;
@@ -219,6 +220,7 @@ begin
       GInitEvent.SetEvent;
       Exit;
     end;
+    ErrMsg := '';
 
     InitShaderEngine(SurfW, SurfH, GetDefaultOverrideShaderDir);
     ShaderReady := True;
@@ -363,10 +365,13 @@ begin
     try
       GTransitioning := False;
       GHasFrameA := False;
-      if GStatus = lesStarting then
+      if not Terminated then
       begin
         GStatus := lesFailed;
-        GStatusMsg := ErrMsg;
+        if ErrMsg <> '' then
+          GStatusMsg := ErrMsg
+        else
+          GStatusMsg := 'Desktop OpenGL surface closed or disconnected';
       end;
     finally
       GLock.Leave;
@@ -381,6 +386,8 @@ begin
     {$IFDEF LINUX}
     if PlatformReady then ShutdownWaylandLayer;
     {$ENDIF}
+    if GExitEvent <> nil then
+      GExitEvent.SetEvent;
   end;
 end;
 
@@ -399,10 +406,14 @@ begin
   end;
   GInitEvent.ResetEvent;
   GCmdEvent.ResetEvent;
+  if GExitEvent <> nil then
+    GExitEvent.ResetEvent;
   GThread := TLiveWallpaperThread.Create(False);
 end;
 
 procedure StopLiveWallpaperEngine;
+var
+  ExitedCleanly: Boolean;
 begin
   if GThread = nil then
   begin
@@ -412,8 +423,18 @@ begin
   GThread.Terminate;
   if GCmdEvent <> nil then
     GCmdEvent.SetEvent;
-  GThread.WaitFor;
-  FreeAndNil(GThread);
+  ExitedCleanly := (GExitEvent <> nil) and (GExitEvent.WaitFor(1500) = wrSignaled);
+  if ExitedCleanly then
+  begin
+    GThread.WaitFor;
+    FreeAndNil(GThread);
+  end
+  else
+  begin
+    // Driver/compositor blocked across suspend: detach so app Exit never deadlocks
+    GThread.FreeOnTerminate := True;
+    GThread := nil;
+  end;
   GLock.Enter;
   try
     GStatus := lesStopped;
@@ -526,11 +547,16 @@ initialization
   GLock := TCriticalSection.Create;
   GInitEvent := TEvent.Create(nil, True, False, '');
   GCmdEvent := TEvent.Create(nil, False, False, '');
+  GExitEvent := TEvent.Create(nil, True, True, '');
 
 finalization
   StopLiveWallpaperEngine;
-  FreeAndNil(GCmdEvent);
-  FreeAndNil(GInitEvent);
-  FreeAndNil(GLock);
+  if (GExitEvent = nil) or (GExitEvent.WaitFor(0) = wrSignaled) then
+  begin
+    FreeAndNil(GExitEvent);
+    FreeAndNil(GCmdEvent);
+    FreeAndNil(GInitEvent);
+    FreeAndNil(GLock);
+  end;
 
 end.
