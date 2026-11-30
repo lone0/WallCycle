@@ -762,6 +762,11 @@ begin
     NewW := GConfiguredWidth;
     NewH := GConfiguredHeight;
   end;
+  if GBufferScale > 1 then
+  begin
+    NewW := (NewW div GBufferScale) * GBufferScale;
+    NewH := (NewH div GBufferScale) * GBufferScale;
+  end;
   if (NewW > 0) and (NewH > 0) then
   begin
     GConfiguredWidth := NewW;
@@ -1015,7 +1020,11 @@ begin
     end;
 
     // Preserve native HiDPI sharpness when wl_compositor supports buffer_scale (v3+)
-    if (GOutputScale > 1) and (GWLCompositorVer >= 3) then
+    // and output dimensions are exact multiples of the scale (Wayland invalid_size guard).
+    if (GOutputScale > 1) and (GWLCompositorVer >= 3) and
+       (GOutputWidth > 0) and (GOutputHeight > 0) and
+       ((GOutputWidth mod GOutputScale) = 0) and
+       ((GOutputHeight mod GOutputScale) = 0) then
     begin
       GBufferScale := GOutputScale;
       FillChar(Args, SizeOf(Args), 0);
@@ -1204,6 +1213,13 @@ begin
      (Pointer(glActiveTexture) = nil) then
   begin
     GLastError := 'Failed to resolve OpenGL 3.3 Core entry points via eglGetProcAddress';
+    ShutdownWaylandLayer;
+    Exit;
+  end;
+
+  if Assigned(wl_display_get_error) and (wl_display_get_error(GWLDisplay) <> 0) then
+  begin
+    GLastError := Format('Wayland protocol error (%d) during surface init', [wl_display_get_error(GWLDisplay)]);
     ShutdownWaylandLayer;
     Exit;
   end;

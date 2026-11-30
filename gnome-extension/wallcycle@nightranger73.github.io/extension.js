@@ -52,7 +52,19 @@ export default class WallCycleBackgroundExtension extends Extension {
                 this._syncActor(actor, entry.metaWindow);
         });
 
-        for (const actor of global.get_window_actors()) {
+        const bgGroup = Main.layoutManager?._backgroundGroup;
+        if (bgGroup) {
+            this._connect(bgGroup, 'child-added', (_container, child) => {
+                if (this._trackedActors.has(child))
+                    return;
+                for (const [actor, entry] of this._trackedActors.entries())
+                    this._syncActor(actor, entry.metaWindow);
+            });
+        }
+
+        const windowActors = global.compositor?.get_window_actors?.() ??
+            global.get_window_actors?.() ?? [];
+        for (const actor of windowActors) {
             const metaWindow = actor?.get_meta_window?.();
             if (isWallCycleWindow(metaWindow))
                 this._attachActor(actor, metaWindow);
@@ -96,8 +108,23 @@ export default class WallCycleBackgroundExtension extends Extension {
     _connect(obj, signalName, handler) {
         if (!obj)
             return;
-        const id = obj.connect(signalName, handler);
-        this._signals.push([obj, id]);
+        try {
+            const id = obj.connect(signalName, handler);
+            this._signals.push([obj, id]);
+        } catch {
+            // Ignore unsupported signal on a given GNOME Shell version
+        }
+    }
+
+    _tryConnect(obj, signalName, handler, list) {
+        if (!obj)
+            return;
+        try {
+            const id = obj.connect(signalName, handler);
+            list.push(id);
+        } catch {
+            // Ignore renamed/removed signals across GNOME 45-51
+        }
     }
 
     _unwatchWindow(metaWindow) {
@@ -133,11 +160,10 @@ export default class WallCycleBackgroundExtension extends Extension {
                 this._attachActor(actor, metaWindow);
         };
 
-        const ids = [
-            metaWindow.connect('notify::wm-class', checkAndAttach),
-            metaWindow.connect('notify::title', checkAndAttach),
-            metaWindow.connect('unmanaged', () => this._unwatchWindow(metaWindow)),
-        ];
+        const ids = [];
+        this._tryConnect(metaWindow, 'notify::wm-class', checkAndAttach, ids);
+        this._tryConnect(metaWindow, 'notify::title', checkAndAttach, ids);
+        this._tryConnect(metaWindow, 'unmanaged', () => this._unwatchWindow(metaWindow), ids);
         this._watchSignals.set(metaWindow, ids);
     }
 
@@ -145,6 +171,10 @@ export default class WallCycleBackgroundExtension extends Extension {
         if (entry.idleId) {
             GLib.Source.remove(entry.idleId);
             entry.idleId = 0;
+        }
+        if (entry.settleTimerId) {
+            GLib.Source.remove(entry.settleTimerId);
+            entry.settleTimerId = 0;
         }
         for (const id of entry.winSignals) {
             try {
@@ -170,6 +200,7 @@ export default class WallCycleBackgroundExtension extends Extension {
                 if (!actor.is_destroyed?.()) {
                     actor.set_translation(0, 0, 0);
                     actor.set_scale(1, 1);
+                    actor.set_opacity(255);
                     const parent = actor.get_parent();
                     if (parent === Main.layoutManager?._backgroundGroup && global.window_group) {
                         parent.remove_child(actor);
@@ -214,14 +245,34 @@ export default class WallCycleBackgroundExtension extends Extension {
             entry.inSync = true;
 
         try {
+            // Cancel any GNOME Shell _mapWindow fade/scale ease BEFORE reparenting;
+            // reparenting mid-ease aborts Clutter transitions while opacity is still 0.
+            try {
+                actor.remove_all_transitions?.();
+            } catch {
+                // Ignore
+            }
+
             const bgGroup = Main.layoutManager?._backgroundGroup;
             const parent = actor.get_parent();
             if (bgGroup && parent && parent !== bgGroup) {
                 parent.remove_child(actor);
                 bgGroup.add_child(actor);
             }
+            // Keep our live wallpaper above GNOME's static MetaBackgroundActor inside
+            // _backgroundGroup (the entire group remains strictly below all windows,
+            // Main.panel top bar, and docks).
+            if (bgGroup && actor.get_parent() === bgGroup) {
+                try {
+                    bgGroup.set_child_above_sibling(actor, null);
+                } catch {
+                    // Ignore
+                }
+            }
 
             actor.set_reactive(false);
+            actor.set_opacity(255);
+            actor.show();
 
             try {
                 if (!metaWindow.is_on_all_workspaces())
@@ -252,12 +303,14 @@ export default class WallCycleBackgroundExtension extends Extension {
             // Visually pin the actor to the full monitor bounds inside _backgroundGroup
             // so Mutter's non-fullscreen workarea strut offset never leaves gaps under
             // the top bar or dock.
-            actor.set_translation(mon.x - actor.x, mon.y - actor.y, 0);
+            const ax = Number.isFinite(actor.x) ? actor.x : 0;
+            const ay = Number.isFinite(actor.y) ? actor.y : 0;
+            actor.set_pivot_point(0, 0);
+            actor.set_translation(mon.x - ax, mon.y - ay, 0);
 
             const aw = actor.width;
             const ah = actor.height;
             if (aw > 0 && ah > 0 && (Math.abs(aw - mon.width) > 2 || Math.abs(ah - mon.height) > 2)) {
-                actor.set_pivot_point(0, 0);
                 actor.set_scale(mon.width / aw, mon.height / ah);
             } else {
                 actor.set_scale(1, 1);
@@ -282,39 +335,45 @@ export default class WallCycleBackgroundExtension extends Extension {
             actorSignals: [],
             winSignals: [],
             idleId: 0,
+            settleTimerId: 0,
             inSync: false,
         };
         this._trackedActors.set(actor, entry);
 
         const sync = () => this._syncActor(actor, metaWindow);
 
-        entry.actorSignals.push(
-            actor.connect('notify::x', sync),
-            actor.connect('notify::y', sync),
-            actor.connect('notify::width', sync),
-            actor.connect('notify::height', sync),
-            actor.connect('destroy', () => {
-                const tracked = this._trackedActors.get(actor);
-                if (tracked) {
-                    this._trackedActors.delete(actor);
-                    this._cleanupTrackedEntry(actor, tracked, false);
-                }
-            })
-        );
+        this._tryConnect(actor, 'notify::x', sync, entry.actorSignals);
+        this._tryConnect(actor, 'notify::y', sync, entry.actorSignals);
+        this._tryConnect(actor, 'notify::width', sync, entry.actorSignals);
+        this._tryConnect(actor, 'notify::height', sync, entry.actorSignals);
+        this._tryConnect(actor, 'notify::opacity', () => {
+            if (!entry.inSync && actor.opacity < 255)
+                this._syncActor(actor, metaWindow);
+        }, entry.actorSignals);
+        this._tryConnect(actor, 'destroy', () => {
+            const tracked = this._trackedActors.get(actor);
+            if (tracked) {
+                this._trackedActors.delete(actor);
+                this._cleanupTrackedEntry(actor, tracked, false);
+            }
+        }, entry.actorSignals);
 
-        entry.winSignals.push(
-            metaWindow.connect('notify::fullscreen', sync),
-            metaWindow.connect('notify::maximized-horizontally', sync),
-            metaWindow.connect('notify::maximized-vertically', sync),
-            metaWindow.connect('position-changed', sync),
-            metaWindow.connect('size-changed', sync)
-        );
+        this._tryConnect(metaWindow, 'notify::fullscreen', sync, entry.winSignals);
+        this._tryConnect(metaWindow, 'position-changed', sync, entry.winSignals);
+        this._tryConnect(metaWindow, 'size-changed', sync, entry.winSignals);
 
         this._syncActor(actor, metaWindow);
 
-        // Re-align once after GNOME Shell completes its initial map/constraint pass.
+        // Re-align once after GNOME Shell completes its initial map/constraint pass,
+        // and once more after GNOME's 250ms map-window animation window settles.
         entry.idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             entry.idleId = 0;
+            this._syncActor(actor, metaWindow);
+            return GLib.SOURCE_REMOVE;
+        });
+
+        entry.settleTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 320, () => {
+            entry.settleTimerId = 0;
             this._syncActor(actor, metaWindow);
             return GLib.SOURCE_REMOVE;
         });
