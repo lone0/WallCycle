@@ -6,14 +6,17 @@ https://github.com/user-attachments/assets/75315b4a-9389-4e44-b50f-3c20facc01c6
 
 Native desktop application written in **Object Pascal (Free Pascal 3.2+ / Lazarus 3.x)** to run an automatic wallpaper slideshow from local folders and **WallHaven.cc**, featuring a **60 FPS OpenGL 3.3 Core GLSL Shader Transition Engine**, a **real-time Date & Time overlay**, **multi-monitor support**, **Smart Pause**, **Favorites & Blacklist**, and a **perceived-luminance filter (ITU-R BT.709)** to protect desktop icon readability.
 
+
 This project is partially coded using Goggle Studio AI Gemini (Shaders and OpenGL code)
+
+## Key Features
 
 ## Key Features
 
 1. **OpenGL 3.3 Core GPU Shader Engine + Classic OS Backend Fallback**:
    - Dedicated background OpenGL 3.3 render thread (`uLiveWallpaper.pas`, `uShaderEngine.pas`) driving a **Wayland `zwlr_layer_shell_v1` BACKGROUND layer** (`uWaylandLayer.pas`, EGL + non-variadic `wl_proxy_marshal_array*`, compatible with **GTK2 / Qt5 / Qt6** main-thread LCL UI) and **Windows `WorkerW`** (`uWinWallpaper.pas`).
-   - All **15 GLSL `#version 330 core` shaders** are embedded directly inside `uShaderEngine.pas` (with optional external `shaders/` folder overrides): **Crossfade**, **Wipe**, **Slide Left**, **Slide Right**, **Expand from Center**, **Film Burn**, **Natural Wave**, **Rain Melt**, **Ink Dissolve**, **Prism Wipe**, **Earthquake Collapse**, **Puzzle Build**, **Kaleido Prism**, **Bioluminescent Spores**, and **Shattered Glass** (plus **Random** and **Sequential (all)** across all 15).
-   - Automatic transparent fallback to classic OS backends (`gsettings`, `qdbus`, `xfconf-query`, `awww`, `swww`, `hyprpaper`, `swaymsg`, `feh`, `nitrogen`, `SystemParametersInfoW`) whenever `zwlr_layer_shell_v1` or OpenGL 3.3 is unavailable (e.g., GNOME Wayland or X11) or unchecked in **System & Logs**.
+   - All **15 GLSL `#version 330 core` shaders** are embedded directly inside `uShaderEngine.pas` (with optional external `shaders/` folder overrides): **Crossfade**, **Wipe**, **Slide Left**, **Slide Right**, **Expand from Center**, **Film Burn**, **Natural Wave**, **Rain Melt**, **Ink Dissolve**, **Prism Wipe**, **Earthquake Collapse**, **Puzzle Build**, **Kaleido Prism**, **Bioluminescent Spores**, and **Shattered Glass** (customizable via a per-effect checklist supporting immediate switch, fixed single effect, sequential cycle, or **Randomize**).
+   - Automatic transparent fallback to classic OS backends (`gsettings`, `qdbus`, `xfconf-query`, `awww`, `swww`, `hyprpaper`, `swaymsg`, `feh`, `nitrogen`, `SystemParametersInfoW`) whenever `zwlr_layer_shell_v1` or OpenGL 3.3 is unavailable (e.g., GNOME Wayland without the companion extension, or X11) or unchecked in **System & Logs**.
 2. **Multi-Folder Slideshow, Real History & Multi-Monitor Support**:
    - Mix multiple local folders and WallHaven.cc feeds; navigate exact **Previous Wallpaper** history.
    - **Primary (Mirror)**, **Per-Monitor (Distinct)**, and **Span All Displays** modes with aspect-ratio cover fit and real-time **Date & Time overlay** rendered cleanly before GPU texture upload.
@@ -27,6 +30,31 @@ https://github.com/user-attachments/assets/9e37effa-c845-46a4-9ab8-65b7ffe840bf
 
 
 Other transition not covered on desktop recording
+
+## Tested Environments (Full Transitions)
+
+- **Linux**: **Umbriel**, **Niri**, **KDE Plasma**, **Budgie**, **COSMIC**
+- **Windows**: **Windows 10 / 11**
+- **GNOME / Ubuntu (Mutter Wayland)**:
+  - **Without extension**: native single-shot GNOME `gsettings` crossfade fallback (Mutter does not implement `zwlr_layer_shell_v1`).
+  - **With bundled GNOME Shell Extension** (`gnome-extension/wallcycle@nightranger73.github.io`): **full 60 FPS OpenGL 3.3 GLSL shader transitions** via Mutter `xdg_toplevel` reparented into `Main.layoutManager._backgroundGroup`.
+
+## Full OpenGL Shaders on GNOME / Ubuntu (Mutter Wayland)
+
+GNOME Mutter intentionally omits the `zwlr_layer_shell_v1` Wayland protocol. To unlock all **15 OpenGL 3.3 GLSL shaders** on GNOME 45–49, install and enable the bundled companion GNOME Shell extension:
+
+```bash
+mkdir -p ~/.local/share/gnome-shell/extensions
+cp -r gnome-extension/wallcycle@nightranger73.github.io ~/.local/share/gnome-shell/extensions/
+gnome-extensions enable wallcycle@nightranger73.github.io
+```
+
+Then **log out and log back in** (required on Wayland for GNOME Shell to load a newly installed extension) and restart WallCycle with **OpenGL 3.3 Live Engine** checked.
+
+WallCycle automatically checks `gnome-extensions` at startup:
+- If `wallcycle@nightranger73.github.io` is enabled, it attaches its OpenGL 3.3 surface behind desktop icons and hides it from the GNOME Overview.
+- If `wallcycle@nightranger73.github.io` is installed but disabled—or if third-party video-only wallpaper extensions such as **Hanabi** (`hanabi-extension@jeffshee.github.io`) or **Hidamari** (`hidamari@jeffshee.github.io`) are detected—WallCycle logs the detected status in **System & Logs** and falls back cleanly to GNOME's native crossfade until the WallCycle extension is enabled.
+
 
 ## Building
 
