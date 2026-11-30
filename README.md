@@ -6,6 +6,8 @@ https://github.com/user-attachments/assets/75315b4a-9389-4e44-b50f-3c20facc01c6
 
 Native desktop application written in **Object Pascal (Free Pascal 3.2+ / Lazarus 3.x)** to run an automatic wallpaper slideshow from local folders and **WallHaven.cc**, featuring a **60 FPS OpenGL 3.3 Core GLSL Shader Transition Engine**, a **real-time Date & Time overlay**, **multi-monitor support**, **Smart Pause**, **Favorites & Blacklist**, and a **perceived-luminance filter (ITU-R BT.709)** to protect desktop icon readability.
 
+This project is partially coded using Goggle Studio AI Gemini (Shaders and OpenGL code)
+
 ## Key Features
 
 1. **OpenGL 3.3 Core GPU Shader Engine + Classic OS Backend Fallback**:
