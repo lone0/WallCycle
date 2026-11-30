@@ -106,6 +106,16 @@ type
     configure: procedure(data: Pointer; xdg_surface: Pwl_proxy; serial: cuint32); cdecl;
   end;
 
+  Twl_output_listener = record
+    geometry: procedure(data: Pointer; output: Pwl_proxy;
+      x, y, physical_width, physical_height, subpixel: cint32;
+      make, model: PChar; transform: cint32); cdecl;
+    mode: procedure(data: Pointer; output: Pwl_proxy;
+      flags: cuint32; width, height, refresh: cint32); cdecl;
+    done: procedure(data: Pointer; output: Pwl_proxy); cdecl;
+    scale: procedure(data: Pointer; output: Pwl_proxy; factor: cint32); cdecl;
+  end;
+
   Txdg_toplevel_listener = record
     configure: procedure(data: Pointer; toplevel: Pwl_proxy;
       width, height: cint32; states: Pointer); cdecl;
@@ -121,6 +131,7 @@ const
   WL_SURFACE_DESTROY = 0;
   WL_SURFACE_SET_INPUT_REGION = 5;
   WL_SURFACE_COMMIT = 6;
+  WL_SURFACE_SET_BUFFER_SCALE = 8;
 
   ZWLR_LAYER_SHELL_GET_LAYER_SURFACE = 0;
   ZWLR_LAYER_SURFACE_SET_SIZE = 0;
@@ -153,6 +164,8 @@ var
   GWLDisplay: Pwl_display = nil;
   GWLRegistry: Pwl_proxy = nil;
   GWLCompositor: Pwl_proxy = nil;
+  GWLCompositorVer: cuint32 = 1;
+  GWLOutput: Pwl_proxy = nil;
   GWLSurface: Pwl_proxy = nil;
   GWLLayerShell: Pwl_proxy = nil;
   GWLLayerSurface: Pwl_proxy = nil;
@@ -168,6 +181,10 @@ var
   GClosedRequested: Boolean = False;
   GConfiguredWidth: Integer = 1920;
   GConfiguredHeight: Integer = 1080;
+  GOutputWidth: Integer = 0;
+  GOutputHeight: Integer = 0;
+  GOutputScale: Integer = 1;
+  GBufferScale: Integer = 1;
   GPendingXdgW: Integer = 0;
   GPendingXdgH: Integer = 0;
   GLastError: string = '';
@@ -200,6 +217,7 @@ var
   XdgFullscreenTypes: array[0..0] of Pwl_interface;
 
   GRegistryListener: Twl_registry_listener;
+  GOutputListener: Twl_output_listener;
   GLayerSurfaceListener: Tzwlr_layer_surface_listener;
   GXdgWmBaseListener: Txdg_wm_base_listener;
   GXdgSurfaceListener: Txdg_surface_listener;
@@ -600,6 +618,33 @@ begin
   );
 end;
 
+procedure OnOutputGeometry(data: Pointer; output: Pwl_proxy;
+  x, y, physical_width, physical_height, subpixel: cint32;
+  make, model: PChar; transform: cint32); cdecl;
+begin
+end;
+
+procedure OnOutputMode(data: Pointer; output: Pwl_proxy;
+  flags: cuint32; width, height, refresh: cint32); cdecl;
+begin
+  // WL_OUTPUT_MODE_CURRENT = 1
+  if ((flags and 1) <> 0) and (width > 0) and (height > 0) then
+  begin
+    GOutputWidth := Integer(width);
+    GOutputHeight := Integer(height);
+  end;
+end;
+
+procedure OnOutputDone(data: Pointer; output: Pwl_proxy); cdecl;
+begin
+end;
+
+procedure OnOutputScale(data: Pointer; output: Pwl_proxy; factor: cint32); cdecl;
+begin
+  if factor > 0 then
+    GOutputScale := Integer(factor);
+end;
+
 procedure OnRegistryGlobal(data: Pointer; registry: Pwl_proxy; name: cuint32;
   iface: PChar; version: cuint32); cdecl;
 var
@@ -609,7 +654,21 @@ begin
   if StrComp(iface, 'wl_compositor') = 0 then
   begin
     if version > 4 then Ver := 4 else Ver := version;
+    GWLCompositorVer := Ver;
     GWLCompositor := RegistryBind(registry, name, wl_compositor_interface, Ver);
+  end
+  else if (StrComp(iface, 'wl_output') = 0) and (GWLOutput = nil) then
+  begin
+    if version > 2 then Ver := 2 else Ver := version;
+    GWLOutput := RegistryBind(registry, name, wl_output_interface, Ver);
+    if GWLOutput <> nil then
+    begin
+      GOutputListener.geometry := @OnOutputGeometry;
+      GOutputListener.mode := @OnOutputMode;
+      GOutputListener.done := @OnOutputDone;
+      GOutputListener.scale := @OnOutputScale;
+      wl_proxy_add_listener(GWLOutput, @GOutputListener, nil);
+    end;
   end
   else if StrComp(iface, 'zwlr_layer_shell_v1') = 0 then
   begin
@@ -662,8 +721,8 @@ end;
 procedure OnXdgToplevelConfigure(data: Pointer; toplevel: Pwl_proxy;
   width, height: cint32; states: Pointer); cdecl;
 begin
-  if width > 0 then GPendingXdgW := Integer(width);
-  if height > 0 then GPendingXdgH := Integer(height);
+  GPendingXdgW := Integer(width);
+  GPendingXdgH := Integer(height);
 end;
 
 procedure OnXdgToplevelClose(data: Pointer; toplevel: Pwl_proxy); cdecl;
@@ -675,12 +734,39 @@ procedure OnXdgSurfaceConfigure(data: Pointer; xdg_surface: Pwl_proxy;
   serial: cuint32); cdecl;
 var
   Args: array[0..0] of Twl_argument;
+  NewW, NewH: Integer;
 begin
   FillChar(Args, SizeOf(Args), 0);
   Args[0].u := serial;
   wl_proxy_marshal_array(xdg_surface, XDG_SURFACE_ACK_CONFIGURE, @Args[0]);
-  if GPendingXdgW > 0 then GConfiguredWidth := GPendingXdgW;
-  if GPendingXdgH > 0 then GConfiguredHeight := GPendingXdgH;
+  if (GPendingXdgW > 0) and (GPendingXdgH > 0) then
+  begin
+    NewW := GPendingXdgW * GBufferScale;
+    NewH := GPendingXdgH * GBufferScale;
+  end
+  else if (GOutputWidth > 0) and (GOutputHeight > 0) then
+  begin
+    if (GOutputScale > 1) and (GBufferScale = 1) then
+    begin
+      NewW := GOutputWidth div GOutputScale;
+      NewH := GOutputHeight div GOutputScale;
+    end
+    else
+    begin
+      NewW := GOutputWidth;
+      NewH := GOutputHeight;
+    end;
+  end
+  else
+  begin
+    NewW := GConfiguredWidth;
+    NewH := GConfiguredHeight;
+  end;
+  if (NewW > 0) and (NewH > 0) then
+  begin
+    GConfiguredWidth := NewW;
+    GConfiguredHeight := NewH;
+  end;
   GConfigured := True;
   if GWLEglWin <> nil then
     wl_egl_window_resize(GWLEglWin, GConfiguredWidth, GConfiguredHeight, 0, 0);
@@ -719,10 +805,15 @@ begin
   Result := False;
   GLastError := '';
   GWLActiveMode := '';
+  GWLCompositorVer := 1;
   GConfigured := False;
   GClosedRequested := False;
   GConfiguredWidth := 1920;
   GConfiguredHeight := 1080;
+  GOutputWidth := 0;
+  GOutputHeight := 0;
+  GOutputScale := 1;
+  GBufferScale := 1;
   GPendingXdgW := 0;
   GPendingXdgH := 0;
 
@@ -904,6 +995,10 @@ begin
       Exit;
     end;
 
+    // Fetch wl_output mode/scale events before sizing the non-fullscreen toplevel
+    if GWLOutput <> nil then
+      wl_display_roundtrip(GWLDisplay);
+
     GXdgWmBaseListener.ping := @OnXdgWmBasePing;
     wl_proxy_add_listener(GWLXdgWmBase, @GXdgWmBaseListener, nil);
 
@@ -917,6 +1012,31 @@ begin
       GLastError := 'Failed to create wl_surface for GNOME xdg_toplevel';
       ShutdownWaylandLayer;
       Exit;
+    end;
+
+    // Preserve native HiDPI sharpness when wl_compositor supports buffer_scale (v3+)
+    if (GOutputScale > 1) and (GWLCompositorVer >= 3) then
+    begin
+      GBufferScale := GOutputScale;
+      FillChar(Args, SizeOf(Args), 0);
+      Args[0].i := GBufferScale;
+      wl_proxy_marshal_array(GWLSurface, WL_SURFACE_SET_BUFFER_SCALE, @Args[0]);
+    end
+    else
+      GBufferScale := 1;
+
+    if (GOutputWidth > 0) and (GOutputHeight > 0) then
+    begin
+      if (GOutputScale > 1) and (GBufferScale = 1) then
+      begin
+        GConfiguredWidth := GOutputWidth div GOutputScale;
+        GConfiguredHeight := GOutputHeight div GOutputScale;
+      end
+      else
+      begin
+        GConfiguredWidth := GOutputWidth;
+        GConfiguredHeight := GOutputHeight;
+      end;
     end;
 
     // Make the background surface click-through at the Wayland protocol level
@@ -975,9 +1095,11 @@ begin
     Args[0].s := PChar('WallCycle-GL-Background');
     wl_proxy_marshal_array(GWLXdgToplevel, XDG_TOPLEVEL_SET_TITLE, @Args[0]);
 
-    FillChar(Args, SizeOf(Args), 0);
-    Args[0].o := nil;
-    wl_proxy_marshal_array(GWLXdgToplevel, XDG_TOPLEVEL_SET_FULLSCREEN, @Args[0]);
+    // IMPORTANT: Never call set_fullscreen on GNOME Mutter! Fullscreen sets
+    // global.display.get_monitor_in_fullscreen() = true, causing GNOME Shell to
+    // hide its top bar and dock. Instead, keep a normal undecorated toplevel sized
+    // from wl_output; the WallCycle GNOME extension reparents its actor into
+    // Main.layoutManager._backgroundGroup and aligns it cleanly behind all bars.
 
     wl_proxy_marshal_array(GWLSurface, WL_SURFACE_COMMIT, nil);
     wl_display_roundtrip(GWLDisplay);
@@ -1233,6 +1355,11 @@ begin
     wl_proxy_destroy(GWLRegistry);
     GWLRegistry := nil;
   end;
+  if (GWLOutput <> nil) and Assigned(wl_proxy_destroy) then
+  begin
+    wl_proxy_destroy(GWLOutput);
+    GWLOutput := nil;
+  end;
   if (GWLCompositor <> nil) and Assigned(wl_proxy_destroy) then
   begin
     wl_proxy_destroy(GWLCompositor);
@@ -1249,6 +1376,11 @@ begin
     GWLDisplay := nil;
   end;
   GWLActiveMode := '';
+  GWLCompositorVer := 1;
+  GOutputWidth := 0;
+  GOutputHeight := 0;
+  GOutputScale := 1;
+  GBufferScale := 1;
   GPendingXdgW := 0;
   GPendingXdgH := 0;
 end;

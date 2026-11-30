@@ -94,7 +94,8 @@ type
     OverlayDateFontSize: Integer;
     OverlayBackdropOpacity: Byte; // 0..255
     OverlayTransparentBg: Boolean;
-    OverlayMarginPx: Integer;
+    OverlayMarginX: Integer;
+    OverlayMarginY: Integer;
 
     // Global Luminance / darkness filter (applies to BOTH local PC folders & WallHaven)
     DarkFilterEnabled: Boolean;
@@ -463,7 +464,8 @@ begin
   OverlayDateFontSize := 14;
   OverlayBackdropOpacity := 175;
   OverlayTransparentBg := False;
-  OverlayMarginPx := 40;
+  OverlayMarginX := 40;
+  OverlayMarginY := 40;
 
   DarkFilterEnabled := True;
   MaxLuminance := 0.38;
@@ -734,7 +736,7 @@ var
   Data: TJSONData;
   Obj, SrcObj: TJSONObject;
   Arr: TJSONArray;
-  I, LegacySize: Integer;
+  I, LegacySize, LegacyMargin: Integer;
   LegacyFont: string;
   T: TWallpaperTransition;
 begin
@@ -849,7 +851,13 @@ begin
     if OverlayDateFontSize > 96 then OverlayDateFontSize := 96;
     OverlayBackdropOpacity := Byte(Obj.Get('overlayBackdropOpacity', Integer(OverlayBackdropOpacity)));
     OverlayTransparentBg := Obj.Get('overlayTransparentBg', OverlayTransparentBg);
-    OverlayMarginPx := Obj.Get('overlayMarginPx', OverlayMarginPx);
+    LegacyMargin := Obj.Get('overlayMarginPx', 40);
+    OverlayMarginX := Obj.Get('overlayMarginX', LegacyMargin);
+    OverlayMarginY := Obj.Get('overlayMarginY', LegacyMargin);
+    if OverlayMarginX < 0 then OverlayMarginX := 0;
+    if OverlayMarginX > 400 then OverlayMarginX := 400;
+    if OverlayMarginY < 0 then OverlayMarginY := 0;
+    if OverlayMarginY > 400 then OverlayMarginY := 400;
 
     DarkFilterEnabled := Obj.Get('darkFilterEnabled', DarkFilterEnabled);
     MaxLuminance := Obj.Get('maxLuminance', MaxLuminance);
@@ -954,7 +962,9 @@ begin
     Obj.Add('overlayDateFontSize', OverlayDateFontSize);
     Obj.Add('overlayBackdropOpacity', Integer(OverlayBackdropOpacity));
     Obj.Add('overlayTransparentBg', OverlayTransparentBg);
-    Obj.Add('overlayMarginPx', OverlayMarginPx);
+    Obj.Add('overlayMarginX', OverlayMarginX);
+    Obj.Add('overlayMarginY', OverlayMarginY);
+    Obj.Add('overlayMarginPx', OverlayMarginX);
 
     Obj.Add('darkFilterEnabled', DarkFilterEnabled);
     Obj.Add('maxLuminance', MaxLuminance);

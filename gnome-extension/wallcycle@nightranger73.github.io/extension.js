@@ -1,3 +1,5 @@
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Workspace} from 'resource:///org/gnome/shell/ui/workspace.js';
@@ -24,7 +26,7 @@ export default class WallCycleBackgroundExtension extends Extension {
     enable() {
         this._signals = [];
         this._watchSignals = new Map();
-        this._trackedActors = new Set();
+        this._trackedActors = new Map();
 
         const self = this;
         this._origIsOverviewWindow = Workspace.prototype._isOverviewWindow;
@@ -43,6 +45,11 @@ export default class WallCycleBackgroundExtension extends Extension {
             const metaWindow = actor?.get_meta_window?.();
             if (isWallCycleWindow(metaWindow))
                 this._attachActor(actor, metaWindow);
+        });
+
+        this._connect(Main.layoutManager, 'monitors-changed', () => {
+            for (const [actor, entry] of this._trackedActors.entries())
+                this._syncActor(actor, entry.metaWindow);
         });
 
         for (const actor of global.get_window_actors()) {
@@ -80,19 +87,8 @@ export default class WallCycleBackgroundExtension extends Extension {
         }
         this._watchSignals.clear();
 
-        for (const actor of this._trackedActors) {
-            try {
-                if (actor.is_destroyed?.())
-                    continue;
-                const parent = actor.get_parent();
-                if (parent === Main.layoutManager._backgroundGroup && global.window_group) {
-                    parent.remove_child(actor);
-                    global.window_group.add_child(actor);
-                }
-                actor.set_reactive(true);
-            } catch {
-                // Ignore destroyed actor
-            }
+        for (const [actor, entry] of this._trackedActors.entries()) {
+            this._cleanupTrackedEntry(actor, entry, true);
         }
         this._trackedActors.clear();
     }
@@ -145,33 +141,182 @@ export default class WallCycleBackgroundExtension extends Extension {
         this._watchSignals.set(metaWindow, ids);
     }
 
+    _cleanupTrackedEntry(actor, entry, restoreParent) {
+        if (entry.idleId) {
+            GLib.Source.remove(entry.idleId);
+            entry.idleId = 0;
+        }
+        for (const id of entry.winSignals) {
+            try {
+                entry.metaWindow.disconnect(id);
+            } catch {
+                // Window already unmanaged
+            }
+        }
+        entry.winSignals = [];
+
+        for (const id of entry.actorSignals) {
+            try {
+                if (!actor.is_destroyed?.())
+                    actor.disconnect(id);
+            } catch {
+                // Actor already destroyed
+            }
+        }
+        entry.actorSignals = [];
+
+        if (restoreParent) {
+            try {
+                if (!actor.is_destroyed?.()) {
+                    actor.set_translation(0, 0, 0);
+                    actor.set_scale(1, 1);
+                    const parent = actor.get_parent();
+                    if (parent === Main.layoutManager?._backgroundGroup && global.window_group) {
+                        parent.remove_child(actor);
+                        global.window_group.add_child(actor);
+                    }
+                    actor.set_reactive(true);
+                }
+            } catch {
+                // Ignore destroyed actor
+            }
+        }
+    }
+
+    _unmaximizeWindow(metaWindow) {
+        try {
+            const isMaximized = typeof metaWindow.is_maximized === 'function'
+                ? metaWindow.is_maximized()
+                : (metaWindow.get_maximized?.() ?? 0) !== 0;
+            if (!isMaximized)
+                return;
+            if (Meta.MaximizeFlags?.BOTH !== undefined)
+                metaWindow.unmaximize(Meta.MaximizeFlags.BOTH);
+            else
+                metaWindow.unmaximize();
+        } catch {
+            try {
+                metaWindow.unmaximize();
+            } catch {
+                // Ignore across GNOME Shell versions
+            }
+        }
+    }
+
+    _syncActor(actor, metaWindow) {
+        if (!actor || !metaWindow || actor.is_destroyed?.())
+            return;
+
+        const entry = this._trackedActors.get(actor);
+        if (entry?.inSync)
+            return;
+        if (entry)
+            entry.inSync = true;
+
+        try {
+            const bgGroup = Main.layoutManager?._backgroundGroup;
+            const parent = actor.get_parent();
+            if (bgGroup && parent && parent !== bgGroup) {
+                parent.remove_child(actor);
+                bgGroup.add_child(actor);
+            }
+
+            actor.set_reactive(false);
+
+            try {
+                if (!metaWindow.is_on_all_workspaces())
+                    metaWindow.stick();
+                // Keep the wallpaper strictly out of fullscreen so GNOME Shell never
+                // hides Main.panel (top bar) or docks via get_monitor_in_fullscreen().
+                if (metaWindow.fullscreen)
+                    metaWindow.unmake_fullscreen();
+                this._unmaximizeWindow(metaWindow);
+                metaWindow.lower();
+            } catch {
+                // Ignore transient window state errors
+            }
+
+            const monitors = Main.layoutManager?.monitors ?? [];
+            let monIndex = -1;
+            try {
+                monIndex = metaWindow.get_monitor?.() ?? -1;
+            } catch {
+                monIndex = -1;
+            }
+            const mon = (monIndex >= 0 && monitors[monIndex])
+                ? monitors[monIndex]
+                : Main.layoutManager?.primaryMonitor;
+            if (!mon)
+                return;
+
+            // Visually pin the actor to the full monitor bounds inside _backgroundGroup
+            // so Mutter's non-fullscreen workarea strut offset never leaves gaps under
+            // the top bar or dock.
+            actor.set_translation(mon.x - actor.x, mon.y - actor.y, 0);
+
+            const aw = actor.width;
+            const ah = actor.height;
+            if (aw > 0 && ah > 0 && (Math.abs(aw - mon.width) > 2 || Math.abs(ah - mon.height) > 2)) {
+                actor.set_pivot_point(0, 0);
+                actor.set_scale(mon.width / aw, mon.height / ah);
+            } else {
+                actor.set_scale(1, 1);
+            }
+        } finally {
+            if (entry)
+                entry.inSync = false;
+        }
+    }
+
     _attachActor(actor, metaWindow) {
         if (!actor || !metaWindow || actor.is_destroyed?.())
             return;
 
-        this._trackedActors.add(actor);
-
-        const bgGroup = Main.layoutManager?._backgroundGroup;
-        const parent = actor.get_parent();
-        if (bgGroup && parent && parent !== bgGroup) {
-            parent.remove_child(actor);
-            bgGroup.add_child(actor);
+        if (this._trackedActors.has(actor)) {
+            this._syncActor(actor, metaWindow);
+            return;
         }
 
-        actor.set_reactive(false);
-        try {
-            if (!metaWindow.is_on_all_workspaces())
-                metaWindow.stick();
-            if (!metaWindow.fullscreen)
-                metaWindow.make_fullscreen();
-            metaWindow.lower();
-        } catch {
-            // Ignore transient window state errors
-        }
+        const entry = {
+            metaWindow,
+            actorSignals: [],
+            winSignals: [],
+            idleId: 0,
+            inSync: false,
+        };
+        this._trackedActors.set(actor, entry);
 
-        const destroyId = actor.connect('destroy', () => {
-            this._trackedActors.delete(actor);
+        const sync = () => this._syncActor(actor, metaWindow);
+
+        entry.actorSignals.push(
+            actor.connect('notify::x', sync),
+            actor.connect('notify::y', sync),
+            actor.connect('notify::width', sync),
+            actor.connect('notify::height', sync),
+            actor.connect('destroy', () => {
+                const tracked = this._trackedActors.get(actor);
+                if (tracked) {
+                    this._trackedActors.delete(actor);
+                    this._cleanupTrackedEntry(actor, tracked, false);
+                }
+            })
+        );
+
+        entry.winSignals.push(
+            metaWindow.connect('notify::fullscreen', sync),
+            metaWindow.connect('notify::maximized-horizontally', sync),
+            metaWindow.connect('notify::maximized-vertically', sync),
+            metaWindow.connect('position-changed', sync),
+            metaWindow.connect('size-changed', sync)
+        );
+
+        this._syncActor(actor, metaWindow);
+
+        // Re-align once after GNOME Shell completes its initial map/constraint pass.
+        entry.idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            entry.idleId = 0;
+            this._syncActor(actor, metaWindow);
+            return GLib.SOURCE_REMOVE;
         });
-        this._signals.push([actor, destroyId]);
     }
 }

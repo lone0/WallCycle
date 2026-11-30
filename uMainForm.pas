@@ -105,8 +105,10 @@ type
     ChkOverlayTransparentBg: TCheckBox;
     LblOpacity: TLabel;
     TrackOpacity: TTrackBar;
-    LblMargin: TLabel;
-    SpinMargin: TSpinEdit;
+    LblMarginX: TLabel;
+    SpinMarginX: TSpinEdit;
+    LblMarginY: TLabel;
+    SpinMarginY: TSpinEdit;
     BtnApplyOverlayNow: TButton;
     GrpOverlayPreview: TGroupBox;
     PaintBoxOverlayPreview: TPaintBox;
@@ -837,7 +839,8 @@ begin
     TrackOpacity.Position := FConfig.OverlayBackdropOpacity;
     TrackOpacity.Enabled := not FConfig.OverlayTransparentBg;
     LblOpacity.Enabled := TrackOpacity.Enabled;
-    SpinMargin.Value := FConfig.OverlayMarginPx;
+    SpinMarginX.Value := EnsureRange(FConfig.OverlayMarginX, SpinMarginX.MinValue, SpinMarginX.MaxValue);
+    SpinMarginY.Value := EnsureRange(FConfig.OverlayMarginY, SpinMarginY.MinValue, SpinMarginY.MaxValue);
 
     ComboBackend.ItemIndex := EnsureRange(Ord(FConfig.LinuxBackend), 0, ComboBackend.Items.Count - 1);
     ChkUseOpenGLEngine.Checked := FConfig.UseOpenGLEngine;
@@ -921,7 +924,8 @@ begin
   FConfig.OverlayDateFontSize := SpinDateFontSize.Value;
   FConfig.OverlayTransparentBg := ChkOverlayTransparentBg.Checked;
   FConfig.OverlayBackdropOpacity := Byte(TrackOpacity.Position);
-  FConfig.OverlayMarginPx := SpinMargin.Value;
+  FConfig.OverlayMarginX := SpinMarginX.Value;
+  FConfig.OverlayMarginY := SpinMarginY.Value;
 
   if ComboBackend.ItemIndex >= 0 then
     FConfig.LinuxBackend := TLinuxBackendMode(ComboBackend.ItemIndex);

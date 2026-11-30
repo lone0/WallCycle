@@ -471,7 +471,7 @@ var
   TimeStr, DateStr, TimeFmt: string;
   NowDT: TDateTime;
   TimeSize, DateSize: TSize;
-  PadX, PadY, GapY, BoxW, BoxH, BoxX, BoxY, Margin, RefSize: Integer;
+  PadX, PadY, GapY, BoxW, BoxH, BoxX, BoxY, MarginX, MarginY, RefSize: Integer;
   TimeOutlineW, DateOutlineW, TimeX, DateX: Integer;
   MonW, MonH: Integer;
   AlignRight, TransparentBg: Boolean;
@@ -521,7 +521,8 @@ begin
   end;
 
   GapY := Max(4, Round(RefSize * 0.14));
-  Margin := Max(8, Config.OverlayMarginPx);
+  MarginX := Max(0, Config.OverlayMarginX);
+  MarginY := Max(0, Config.OverlayMarginY);
 
   BoxW := Max(TimeSize.cx, DateSize.cx) + PadX * 2;
   BoxH := TimeSize.cy + DateSize.cy + GapY + PadY * 2;
@@ -529,28 +530,28 @@ begin
   case Config.OverlayCorner of
     ocTopLeft:
       begin
-        BoxX := MonRect.Left + Margin;
-        BoxY := MonRect.Top + Margin;
+        BoxX := MonRect.Left + MarginX;
+        BoxY := MonRect.Top + MarginY;
       end;
     ocTopRight:
       begin
-        BoxX := MonRect.Right - BoxW - Margin;
-        BoxY := MonRect.Top + Margin;
+        BoxX := MonRect.Right - BoxW - MarginX;
+        BoxY := MonRect.Top + MarginY;
       end;
     ocBottomLeft:
       begin
-        BoxX := MonRect.Left + Margin;
-        BoxY := MonRect.Bottom - BoxH - Margin;
+        BoxX := MonRect.Left + MarginX;
+        BoxY := MonRect.Bottom - BoxH - MarginY;
       end;
     ocBottomRight:
       begin
-        BoxX := MonRect.Right - BoxW - Margin;
-        BoxY := MonRect.Bottom - BoxH - Margin;
+        BoxX := MonRect.Right - BoxW - MarginX;
+        BoxY := MonRect.Bottom - BoxH - MarginY;
       end;
   end;
 
-  BoxX := EnsureRange(BoxX, MonRect.Left + 8, Max(MonRect.Left + 8, MonRect.Right - BoxW - 8));
-  BoxY := EnsureRange(BoxY, MonRect.Top + 8, Max(MonRect.Top + 8, MonRect.Bottom - BoxH - 8));
+  BoxX := EnsureRange(BoxX, MonRect.Left, Max(MonRect.Left, MonRect.Right - BoxW));
+  BoxY := EnsureRange(BoxY, MonRect.Top, Max(MonRect.Top, MonRect.Bottom - BoxH));
   BoxRect := Rect(BoxX, BoxY, BoxX + BoxW, BoxY + BoxH);
 
   if not TransparentBg then

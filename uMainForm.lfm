@@ -754,22 +754,41 @@ object MainForm: TMainForm
         TabOrder = 10
         OnClick = BtnPickDateFontClick
       end
-      object LblMargin: TLabel
-        Left = 542
+      object LblMarginX: TLabel
+        Left = 540
         Height = 21
         Top = 186
-        Width = 124
-        Caption = 'Edge margin (px):'
+        Width = 136
+        Caption = 'Margin H (px):'
       end
-      object SpinMargin: TSpinEdit
+      object SpinMarginX: TSpinEdit
         Left = 684
         Height = 34
         Top = 180
         Width = 76
-        MaxValue = 200
-        MinValue = 8
+        MaxValue = 400
+        MinValue = 0
         TabOrder = 11
         Value = 40
+        OnChange = OverlayControlChange
+      end
+      object LblMarginY: TLabel
+        Left = 540
+        Height = 21
+        Top = 222
+        Width = 136
+        Caption = 'Margin V (px):'
+      end
+      object SpinMarginY: TSpinEdit
+        Left = 684
+        Height = 34
+        Top = 216
+        Width = 76
+        MaxValue = 400
+        MinValue = 0
+        TabOrder = 12
+        Value = 40
+        OnChange = OverlayControlChange
       end
       object ChkOverlayTransparentBg: TCheckBox
         Left = 16
@@ -777,7 +796,7 @@ object MainForm: TMainForm
         Top = 260
         Width = 287
         Caption = 'Fully transparent overlay background'
-        TabOrder = 12
+        TabOrder = 13
         OnChange = ChkOverlayTransparentBgChange
       end
       object LblOpacity: TLabel
@@ -795,7 +814,7 @@ object MainForm: TMainForm
         Max = 255
         Position = 175
         OnChange = OverlayControlChange
-        TabOrder = 13
+        TabOrder = 14
       end
       object BtnApplyOverlayNow: TButton
         Left = 16
@@ -803,7 +822,7 @@ object MainForm: TMainForm
         Top = 372
         Width = 210
         Caption = 'Apply Overlay Now'
-        TabOrder = 14
+        TabOrder = 15
         OnClick = BtnApplyOverlayNowClick
       end
       object GrpOverlayPreview: TGroupBox
@@ -815,7 +834,7 @@ object MainForm: TMainForm
         Caption = 'Overlay Font & Style Preview'
         ClientHeight = 166
         ClientWidth = 378
-        TabOrder = 15
+        TabOrder = 16
         object PaintBoxOverlayPreview: TPaintBox
           Left = 0
           Height = 166
