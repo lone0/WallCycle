@@ -46,6 +46,10 @@ implementation
 uses
   Forms;
 {$ENDIF}
+{$IFDEF LINUX}
+uses
+  uWaylandLayer;
+{$ENDIF}
 
 {$IFDEF UNIX}
 function ExecCmd(const Exe: string; const Params: array of string;
@@ -125,6 +129,29 @@ begin
 end;
 {$ENDIF}
 
+function FormatGnomeStatusLabel(const BaseLabel: string): string;
+{$IFDEF LINUX}
+var
+  ExtState: TGnomeExtState;
+  Detail: string;
+{$ENDIF}
+begin
+  Result := BaseLabel;
+  {$IFDEF LINUX}
+  ExtState := DetectGnomeBackgroundExtension(Detail);
+  case ExtState of
+    gesWallCycleEnabled:
+      Result := 'GNOME Mutter (WallCycle Extension + OpenGL 3.3 / gsettings)';
+    gesWallCycleDisabled:
+      Result := BaseLabel + ' | Ext disabled: wallcycle@nightranger73.github.io';
+    gesHanabiEnabled:
+      Result := BaseLabel + ' | Hanabi detected (install WallCycle ext for GL shaders)';
+    gesHidamariEnabled:
+      Result := BaseLabel + ' | Hidamari detected (install WallCycle ext for GL shaders)';
+  end;
+  {$ENDIF}
+end;
+
 function DetectDesktopEnvironment(Mode: TLinuxBackendMode): string;
 {$IFDEF UNIX}
 var
@@ -139,7 +166,7 @@ begin
   if Mode <> lbAuto then
   begin
     case Mode of
-      lbGnome: Exit('GNOME (gsettings)');
+      lbGnome: Exit(FormatGnomeStatusLabel('GNOME (gsettings)'));
       lbCinnamon: Exit('Cinnamon (gsettings)');
       lbMate: Exit('MATE (gsettings)');
       lbKDE: Exit('KDE Plasma (qdbus)');
@@ -168,8 +195,8 @@ begin
   if SwaySock <> '' then Exit('Sway (swaymsg)');
   if (NiriSock <> '') or (Pos('NIRI', XDG) > 0) then Exit('Niri (awww)');
   if (UmbrielSock <> '') or (Pos('UMBRIEL', XDG) > 0) then Exit('Umbriel (awww)');
-  if Pos('GNOME', XDG) > 0 then Exit('GNOME (gsettings)');
-  if Pos('UBUNTU', XDG) > 0 then Exit('GNOME / Ubuntu (gsettings)');
+  if Pos('GNOME', XDG) > 0 then Exit(FormatGnomeStatusLabel('GNOME (gsettings)'));
+  if Pos('UBUNTU', XDG) > 0 then Exit(FormatGnomeStatusLabel('GNOME / Ubuntu (gsettings)'));
   if Pos('BUDGIE', XDG) > 0 then Exit('GNOME / Budgie (gsettings)');
   if Pos('CINNAMON', XDG) > 0 then Exit('Cinnamon (gsettings)');
   if Pos('MATE', XDG) > 0 then Exit('MATE (gsettings)');
@@ -243,7 +270,7 @@ begin
   {$ENDIF}
   {$IFDEF UNIX}
   Eff := ResolveEffectiveLinuxMode(Mode);
-  if Eff in [lbNiri, lbUmbriel, lbAwww, lbSwww] then
+  if Eff in [lbGnome, lbNiri, lbUmbriel, lbAwww, lbSwww] then
     Exit(True);
   if Eff = lbHyprland then
   begin
@@ -760,9 +787,9 @@ begin
       begin
         Exe := FindExe('gsettings');
         Result.CommandExecuted := 'gsettings set org.gnome.desktop.background picture-uri file://' + ImagePath;
+        ExecCmd(Exe, ['set', 'org.gnome.desktop.background', 'picture-options', PicOpt], OutStr);
         Result.Success := ExecCmd(Exe, ['set', 'org.gnome.desktop.background', 'picture-uri', 'file://' + ImagePath], OutStr) and
           ExecCmd(Exe, ['set', 'org.gnome.desktop.background', 'picture-uri-dark', 'file://' + ImagePath], OutStr);
-        ExecCmd(Exe, ['set', 'org.gnome.desktop.background', 'picture-options', PicOpt], OutStr);
         Result.Message := OutStr;
       end;
     lbCinnamon:

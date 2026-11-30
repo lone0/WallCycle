@@ -7,12 +7,28 @@ interface
 
 {$IFDEF LINUX}
 uses
-  BaseUnix, SysUtils, ctypes, dynlibs, GL, GLExt;
+  BaseUnix, SysUtils, Classes, Process, FileUtil, ctypes, dynlibs, GL, GLExt;
+
+type
+  TGnomeExtState = (
+    gesNone,
+    gesWallCycleEnabled,
+    gesWallCycleDisabled,
+    gesHanabiEnabled,
+    gesHidamariEnabled
+  );
+
+{ Detects installed/enabled GNOME Shell background helper extensions
+  (wallcycle@nightranger73.github.io, hanabi-extension@jeffshee.github.io,
+  hidamari@jeffshee.github.io) with bounded timeouts. }
+function DetectGnomeBackgroundExtension(out DetailMsg: string): TGnomeExtState;
+function GetWaylandLayerModeName: string;
 
 { Initializes a native Wayland EGL surface via zwlr_layer_shell_v1 on the
-  BACKGROUND layer (-1 exclusive zone), isolated on its own wl_display socket
-  so it stays 100% compatible with GTK2 / Qt5 / Qt6 main-thread LCL UI.
-  Returns False cleanly on X11 or compositors without wlr-layer-shell (e.g. GNOME). }
+  BACKGROUND layer (-1 exclusive zone), or on GNOME Mutter via xdg_toplevel when
+  wallcycle@nightranger73.github.io is enabled, isolated on its own wl_display
+  socket so it stays 100% compatible with GTK2 / Qt5 / Qt6 main-thread LCL UI.
+  Returns False cleanly on X11 or unsupported compositors. }
 function InitWaylandBackgroundSurface(out AWidth, AHeight: Integer): Boolean;
 function GetWaylandSurfaceSize(out AWidth, AHeight: Integer): Boolean;
 function GetWaylandLastError: string;
@@ -24,6 +40,11 @@ procedure ShutdownWaylandLayer;
 implementation
 
 {$IFDEF LINUX}
+const
+  WALLCYCLE_GNOME_EXT_UUID = 'wallcycle@nightranger73.github.io';
+  HANABI_GNOME_EXT_UUID    = 'hanabi-extension@jeffshee.github.io';
+  HIDAMARI_GNOME_EXT_UUID  = 'hidamari@jeffshee.github.io';
+
 type
   Pwl_interface = ^Twl_interface;
   PPwl_interface = ^Pwl_interface;
@@ -77,11 +98,28 @@ type
     closed: procedure(data: Pointer; layer_surface: Pwl_proxy); cdecl;
   end;
 
+  Txdg_wm_base_listener = record
+    ping: procedure(data: Pointer; wm_base: Pwl_proxy; serial: cuint32); cdecl;
+  end;
+
+  Txdg_surface_listener = record
+    configure: procedure(data: Pointer; xdg_surface: Pwl_proxy; serial: cuint32); cdecl;
+  end;
+
+  Txdg_toplevel_listener = record
+    configure: procedure(data: Pointer; toplevel: Pwl_proxy;
+      width, height: cint32; states: Pointer); cdecl;
+    close: procedure(data: Pointer; toplevel: Pwl_proxy); cdecl;
+  end;
+
 const
   WL_DISPLAY_GET_REGISTRY = 1;
   WL_REGISTRY_BIND = 0;
   WL_COMPOSITOR_CREATE_SURFACE = 0;
+  WL_COMPOSITOR_CREATE_REGION = 1;
+  WL_REGION_DESTROY = 0;
   WL_SURFACE_DESTROY = 0;
+  WL_SURFACE_SET_INPUT_REGION = 5;
   WL_SURFACE_COMMIT = 6;
 
   ZWLR_LAYER_SHELL_GET_LAYER_SURFACE = 0;
@@ -95,6 +133,19 @@ const
   ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND = 0;
   ZWLR_LAYER_SURFACE_V1_ANCHOR_ALL = $0F;
 
+  XDG_WM_BASE_DESTROY = 0;
+  XDG_WM_BASE_GET_XDG_SURFACE = 2;
+  XDG_WM_BASE_PONG = 3;
+
+  XDG_SURFACE_DESTROY = 0;
+  XDG_SURFACE_GET_TOPLEVEL = 1;
+  XDG_SURFACE_ACK_CONFIGURE = 4;
+
+  XDG_TOPLEVEL_DESTROY = 0;
+  XDG_TOPLEVEL_SET_TITLE = 2;
+  XDG_TOPLEVEL_SET_APP_ID = 3;
+  XDG_TOPLEVEL_SET_FULLSCREEN = 11;
+
 var
   LibWL: TLibHandle = NilHandle;
   LibWLEGL: TLibHandle = NilHandle;
@@ -105,6 +156,9 @@ var
   GWLSurface: Pwl_proxy = nil;
   GWLLayerShell: Pwl_proxy = nil;
   GWLLayerSurface: Pwl_proxy = nil;
+  GWLXdgWmBase: Pwl_proxy = nil;
+  GWLXdgSurface: Pwl_proxy = nil;
+  GWLXdgToplevel: Pwl_proxy = nil;
   GWLEglWin: Pwl_egl_window = nil;
   GEGLDisplay: TEGLDisplay = nil;
   GEGLSurface: TEGLSurface = nil;
@@ -114,11 +168,15 @@ var
   GClosedRequested: Boolean = False;
   GConfiguredWidth: Integer = 1920;
   GConfiguredHeight: Integer = 1080;
+  GPendingXdgW: Integer = 0;
+  GPendingXdgH: Integer = 0;
   GLastError: string = '';
+  GWLActiveMode: string = '';
 
   wl_registry_interface: Pwl_interface = nil;
   wl_compositor_interface: Pwl_interface = nil;
   wl_surface_interface: Pwl_interface = nil;
+  wl_region_interface: Pwl_interface = nil;
   wl_output_interface: Pwl_interface = nil;
 
   zwlr_layer_shell_v1_interface: Twl_interface;
@@ -128,8 +186,24 @@ var
   LayerSurfaceEvents: array[0..1] of Twl_message;
   GetLayerSurfaceTypes: array[0..4] of Pwl_interface;
 
+  xdg_wm_base_interface: Twl_interface;
+  xdg_surface_interface: Twl_interface;
+  xdg_toplevel_interface: Twl_interface;
+  XdgWmBaseMethods: array[0..3] of Twl_message;
+  XdgWmBaseEvents: array[0..0] of Twl_message;
+  GetXdgSurfaceTypes: array[0..1] of Pwl_interface;
+  XdgSurfaceMethods: array[0..4] of Twl_message;
+  XdgSurfaceEvents: array[0..0] of Twl_message;
+  GetXdgToplevelTypes: array[0..0] of Pwl_interface;
+  XdgToplevelMethods: array[0..13] of Twl_message;
+  XdgToplevelEvents: array[0..1] of Twl_message;
+  XdgFullscreenTypes: array[0..0] of Pwl_interface;
+
   GRegistryListener: Twl_registry_listener;
   GLayerSurfaceListener: Tzwlr_layer_surface_listener;
+  GXdgWmBaseListener: Txdg_wm_base_listener;
+  GXdgSurfaceListener: Txdg_surface_listener;
+  GXdgToplevelListener: Txdg_toplevel_listener;
 
   wl_display_connect: function(name: PChar): Pwl_display; cdecl;
   wl_display_disconnect: procedure(dpy: Pwl_display); cdecl;
@@ -138,6 +212,9 @@ var
   wl_display_roundtrip: function(dpy: Pwl_display): cint; cdecl;
   wl_display_get_error: function(dpy: Pwl_display): cint; cdecl;
   wl_display_get_fd: function(dpy: Pwl_display): cint; cdecl;
+  wl_display_prepare_read: function(dpy: Pwl_display): cint; cdecl;
+  wl_display_read_events: function(dpy: Pwl_display): cint; cdecl;
+  wl_display_cancel_read: procedure(dpy: Pwl_display); cdecl;
   wl_proxy_add_listener: function(proxy: Pwl_proxy; impl: Pointer; data: Pointer): cint; cdecl;
   wl_proxy_destroy: procedure(proxy: Pwl_proxy); cdecl;
 
@@ -175,6 +252,154 @@ var
 function GetWaylandLastError: string;
 begin
   Result := GLastError;
+end;
+
+function GetWaylandLayerModeName: string;
+begin
+  if GWLActiveMode <> '' then
+    Result := GWLActiveMode
+  else
+    Result := 'Wayland zwlr_layer_shell_v1';
+end;
+
+function RunGnomeExtCmd(const Exe: string; const Params: array of string;
+  out OutputStr: string; TimeoutMs: Integer = 1500): Boolean;
+var
+  P: TProcess;
+  I, BytesRead: Integer;
+  MS: TMemoryStream;
+  Buf: array[0..2047] of Byte;
+  StartTick: QWord;
+begin
+  Result := False;
+  OutputStr := '';
+  if Exe = '' then Exit;
+  P := TProcess.Create(nil);
+  MS := TMemoryStream.Create;
+  try
+    P.Executable := Exe;
+    for I := Low(Params) to High(Params) do
+      P.Parameters.Add(Params[I]);
+    P.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
+    try
+      P.Execute;
+      StartTick := GetTickCount64;
+      while P.Running or (P.Output.NumBytesAvailable > 0) do
+      begin
+        if P.Output.NumBytesAvailable > 0 then
+        begin
+          BytesRead := P.Output.Read(Buf, SizeOf(Buf));
+          if BytesRead > 0 then
+            MS.WriteBuffer(Buf, BytesRead);
+        end
+        else
+        begin
+          if (TimeoutMs > 0) and ((GetTickCount64 - StartTick) >= QWord(TimeoutMs)) then
+          begin
+            if P.Running then P.Terminate(1);
+            Exit(False);
+          end;
+          Sleep(10);
+        end;
+      end;
+      if MS.Size > 0 then
+      begin
+        SetLength(OutputStr, MS.Size);
+        MS.Position := 0;
+        MS.ReadBuffer(OutputStr[1], MS.Size);
+        OutputStr := Trim(OutputStr);
+      end;
+      Result := (P.ExitStatus = 0);
+    except
+      Result := False;
+    end;
+  finally
+    MS.Free;
+    P.Free;
+  end;
+end;
+
+function GnomeExtDirExists(const UUID: string): Boolean;
+var
+  HomeDir: string;
+begin
+  HomeDir := IncludeTrailingPathDelimiter(GetEnvironmentVariable('HOME'));
+  Result := DirectoryExists(HomeDir + '.local/share/gnome-shell/extensions/' + UUID) or
+            DirectoryExists('/usr/share/gnome-shell/extensions/' + UUID) or
+            DirectoryExists('/usr/local/share/gnome-shell/extensions/' + UUID);
+end;
+
+function ListContainsExt(const ListText, UUID: string): Boolean;
+var
+  SL: TStringList;
+  I: Integer;
+begin
+  Result := False;
+  if Trim(ListText) = '' then Exit;
+  SL := TStringList.Create;
+  try
+    SL.Text := ListText;
+    for I := 0 to SL.Count - 1 do
+      if SameText(Trim(SL[I]), UUID) then
+        Exit(True);
+  finally
+    SL.Free;
+  end;
+end;
+
+function DetectGnomeBackgroundExtension(out DetailMsg: string): TGnomeExtState;
+var
+  CliPath, EnabledOut, AllOut: string;
+begin
+  Result := gesNone;
+  DetailMsg := '';
+  CliPath := FindDefaultExecutablePath('gnome-extensions');
+  if CliPath <> '' then
+  begin
+    if RunGnomeExtCmd(CliPath, ['list', '--enabled'], EnabledOut, 1500) then
+    begin
+      if ListContainsExt(EnabledOut, WALLCYCLE_GNOME_EXT_UUID) then
+      begin
+        DetailMsg := 'wallcycle@nightranger73.github.io enabled';
+        Exit(gesWallCycleEnabled);
+      end;
+      if ListContainsExt(EnabledOut, HANABI_GNOME_EXT_UUID) then
+      begin
+        DetailMsg := 'hanabi-extension@jeffshee.github.io enabled (no external GL host; install WallCycle GNOME extension for shaders)';
+        Exit(gesHanabiEnabled);
+      end;
+      if ListContainsExt(EnabledOut, HIDAMARI_GNOME_EXT_UUID) then
+      begin
+        DetailMsg := 'hidamari@jeffshee.github.io enabled (no external GL host; install WallCycle GNOME extension for shaders)';
+        Exit(gesHidamariEnabled);
+      end;
+    end;
+
+    if RunGnomeExtCmd(CliPath, ['list'], AllOut, 1500) then
+    begin
+      if ListContainsExt(AllOut, WALLCYCLE_GNOME_EXT_UUID) then
+      begin
+        DetailMsg := 'wallcycle@nightranger73.github.io installed but disabled (run: gnome-extensions enable wallcycle@nightranger73.github.io)';
+        Exit(gesWallCycleDisabled);
+      end;
+    end;
+  end;
+
+  if GnomeExtDirExists(WALLCYCLE_GNOME_EXT_UUID) then
+  begin
+    DetailMsg := 'wallcycle@nightranger73.github.io found on disk (enable via: gnome-extensions enable wallcycle@nightranger73.github.io)';
+    Exit(gesWallCycleDisabled);
+  end;
+  if GnomeExtDirExists(HANABI_GNOME_EXT_UUID) then
+  begin
+    DetailMsg := 'Hanabi folder found (video-only extension)';
+    Exit(gesHanabiEnabled);
+  end;
+  if GnomeExtDirExists(HIDAMARI_GNOME_EXT_UUID) then
+  begin
+    DetailMsg := 'Hidamari folder found (video-only extension)';
+    Exit(gesHidamariEnabled);
+  end;
 end;
 
 procedure InitLayerShellInterfaces;
@@ -242,6 +467,124 @@ begin
   zwlr_layer_surface_v1_interface.events := @LayerSurfaceEvents[0];
 end;
 
+procedure InitXdgShellInterfaces;
+begin
+  GetXdgSurfaceTypes[0] := @xdg_surface_interface;
+  GetXdgSurfaceTypes[1] := wl_surface_interface;
+
+  XdgWmBaseMethods[0].name := 'destroy';
+  XdgWmBaseMethods[0].signature := '';
+  XdgWmBaseMethods[0].types := nil;
+  XdgWmBaseMethods[1].name := 'create_positioner';
+  XdgWmBaseMethods[1].signature := 'n';
+  XdgWmBaseMethods[1].types := nil;
+  XdgWmBaseMethods[2].name := 'get_xdg_surface';
+  XdgWmBaseMethods[2].signature := 'no';
+  XdgWmBaseMethods[2].types := @GetXdgSurfaceTypes[0];
+  XdgWmBaseMethods[3].name := 'pong';
+  XdgWmBaseMethods[3].signature := 'u';
+  XdgWmBaseMethods[3].types := nil;
+
+  XdgWmBaseEvents[0].name := 'ping';
+  XdgWmBaseEvents[0].signature := 'u';
+  XdgWmBaseEvents[0].types := nil;
+
+  xdg_wm_base_interface.name := 'xdg_wm_base';
+  xdg_wm_base_interface.version := 1;
+  xdg_wm_base_interface.method_count := 4;
+  xdg_wm_base_interface.methods := @XdgWmBaseMethods[0];
+  xdg_wm_base_interface.event_count := 1;
+  xdg_wm_base_interface.events := @XdgWmBaseEvents[0];
+
+  GetXdgToplevelTypes[0] := @xdg_toplevel_interface;
+
+  XdgSurfaceMethods[0].name := 'destroy';
+  XdgSurfaceMethods[0].signature := '';
+  XdgSurfaceMethods[0].types := nil;
+  XdgSurfaceMethods[1].name := 'get_toplevel';
+  XdgSurfaceMethods[1].signature := 'n';
+  XdgSurfaceMethods[1].types := @GetXdgToplevelTypes[0];
+  XdgSurfaceMethods[2].name := 'get_popup';
+  XdgSurfaceMethods[2].signature := 'n?oo';
+  XdgSurfaceMethods[2].types := nil;
+  XdgSurfaceMethods[3].name := 'set_window_geometry';
+  XdgSurfaceMethods[3].signature := 'iiii';
+  XdgSurfaceMethods[3].types := nil;
+  XdgSurfaceMethods[4].name := 'ack_configure';
+  XdgSurfaceMethods[4].signature := 'u';
+  XdgSurfaceMethods[4].types := nil;
+
+  XdgSurfaceEvents[0].name := 'configure';
+  XdgSurfaceEvents[0].signature := 'u';
+  XdgSurfaceEvents[0].types := nil;
+
+  xdg_surface_interface.name := 'xdg_surface';
+  xdg_surface_interface.version := 1;
+  xdg_surface_interface.method_count := 5;
+  xdg_surface_interface.methods := @XdgSurfaceMethods[0];
+  xdg_surface_interface.event_count := 1;
+  xdg_surface_interface.events := @XdgSurfaceEvents[0];
+
+  XdgFullscreenTypes[0] := wl_output_interface;
+
+  XdgToplevelMethods[0].name := 'destroy';
+  XdgToplevelMethods[0].signature := '';
+  XdgToplevelMethods[0].types := nil;
+  XdgToplevelMethods[1].name := 'set_parent';
+  XdgToplevelMethods[1].signature := '?o';
+  XdgToplevelMethods[1].types := nil;
+  XdgToplevelMethods[2].name := 'set_title';
+  XdgToplevelMethods[2].signature := 's';
+  XdgToplevelMethods[2].types := nil;
+  XdgToplevelMethods[3].name := 'set_app_id';
+  XdgToplevelMethods[3].signature := 's';
+  XdgToplevelMethods[3].types := nil;
+  XdgToplevelMethods[4].name := 'show_window_menu';
+  XdgToplevelMethods[4].signature := 'ouii';
+  XdgToplevelMethods[4].types := nil;
+  XdgToplevelMethods[5].name := 'move';
+  XdgToplevelMethods[5].signature := 'ou';
+  XdgToplevelMethods[5].types := nil;
+  XdgToplevelMethods[6].name := 'resize';
+  XdgToplevelMethods[6].signature := 'ouu';
+  XdgToplevelMethods[6].types := nil;
+  XdgToplevelMethods[7].name := 'set_max_size';
+  XdgToplevelMethods[7].signature := 'ii';
+  XdgToplevelMethods[7].types := nil;
+  XdgToplevelMethods[8].name := 'set_min_size';
+  XdgToplevelMethods[8].signature := 'ii';
+  XdgToplevelMethods[8].types := nil;
+  XdgToplevelMethods[9].name := 'set_maximized';
+  XdgToplevelMethods[9].signature := '';
+  XdgToplevelMethods[9].types := nil;
+  XdgToplevelMethods[10].name := 'unset_maximized';
+  XdgToplevelMethods[10].signature := '';
+  XdgToplevelMethods[10].types := nil;
+  XdgToplevelMethods[11].name := 'set_fullscreen';
+  XdgToplevelMethods[11].signature := '?o';
+  XdgToplevelMethods[11].types := @XdgFullscreenTypes[0];
+  XdgToplevelMethods[12].name := 'unset_fullscreen';
+  XdgToplevelMethods[12].signature := '';
+  XdgToplevelMethods[12].types := nil;
+  XdgToplevelMethods[13].name := 'set_minimized';
+  XdgToplevelMethods[13].signature := '';
+  XdgToplevelMethods[13].types := nil;
+
+  XdgToplevelEvents[0].name := 'configure';
+  XdgToplevelEvents[0].signature := 'iia';
+  XdgToplevelEvents[0].types := nil;
+  XdgToplevelEvents[1].name := 'close';
+  XdgToplevelEvents[1].signature := '';
+  XdgToplevelEvents[1].types := nil;
+
+  xdg_toplevel_interface.name := 'xdg_toplevel';
+  xdg_toplevel_interface.version := 1;
+  xdg_toplevel_interface.method_count := 14;
+  xdg_toplevel_interface.methods := @XdgToplevelMethods[0];
+  xdg_toplevel_interface.event_count := 2;
+  xdg_toplevel_interface.events := @XdgToplevelEvents[0];
+end;
+
 function RegistryBind(ARegistry: Pwl_proxy; AName: cuint32;
   AIface: Pwl_interface; AVersion: cuint32): Pwl_proxy;
 var
@@ -272,6 +615,11 @@ begin
   begin
     if version > 4 then Ver := 4 else Ver := version;
     GWLLayerShell := RegistryBind(registry, name, @zwlr_layer_shell_v1_interface, Ver);
+  end
+  else if StrComp(iface, 'xdg_wm_base') = 0 then
+  begin
+    // Bind version 1 so Mutter only emits v1 configure/close events matching our struct
+    GWLXdgWmBase := RegistryBind(registry, name, @xdg_wm_base_interface, 1);
   end;
 end;
 
@@ -300,6 +648,44 @@ begin
   GClosedRequested := True;
 end;
 
+procedure OnXdgWmBasePing(data: Pointer; wm_base: Pwl_proxy; serial: cuint32); cdecl;
+var
+  Args: array[0..0] of Twl_argument;
+begin
+  FillChar(Args, SizeOf(Args), 0);
+  Args[0].u := serial;
+  wl_proxy_marshal_array(wm_base, XDG_WM_BASE_PONG, @Args[0]);
+  if (GWLDisplay <> nil) and Assigned(wl_display_flush) then
+    wl_display_flush(GWLDisplay);
+end;
+
+procedure OnXdgToplevelConfigure(data: Pointer; toplevel: Pwl_proxy;
+  width, height: cint32; states: Pointer); cdecl;
+begin
+  if width > 0 then GPendingXdgW := Integer(width);
+  if height > 0 then GPendingXdgH := Integer(height);
+end;
+
+procedure OnXdgToplevelClose(data: Pointer; toplevel: Pwl_proxy); cdecl;
+begin
+  GClosedRequested := True;
+end;
+
+procedure OnXdgSurfaceConfigure(data: Pointer; xdg_surface: Pwl_proxy;
+  serial: cuint32); cdecl;
+var
+  Args: array[0..0] of Twl_argument;
+begin
+  FillChar(Args, SizeOf(Args), 0);
+  Args[0].u := serial;
+  wl_proxy_marshal_array(xdg_surface, XDG_SURFACE_ACK_CONFIGURE, @Args[0]);
+  if GPendingXdgW > 0 then GConfiguredWidth := GPendingXdgW;
+  if GPendingXdgH > 0 then GConfiguredHeight := GPendingXdgH;
+  GConfigured := True;
+  if GWLEglWin <> nil then
+    wl_egl_window_resize(GWLEglWin, GConfiguredWidth, GConfiguredHeight, 0, 0);
+end;
+
 function InitWaylandBackgroundSurface(out AWidth, AHeight: Integer): Boolean;
 const
   EGL_OPENGL_API = $30A2;
@@ -320,6 +706,9 @@ var
   Cfg: TEGLConfig;
   NumCfg: Integer;
   Args: array[0..4] of Twl_argument;
+  EmptyRegion: Pwl_proxy;
+  ExtState: TGnomeExtState;
+  ExtDetail: string;
 
   function LoadSym(ALib: TLibHandle; const AName: PChar): Pointer;
   begin
@@ -329,10 +718,13 @@ var
 begin
   Result := False;
   GLastError := '';
+  GWLActiveMode := '';
   GConfigured := False;
   GClosedRequested := False;
   GConfiguredWidth := 1920;
   GConfiguredHeight := 1080;
+  GPendingXdgW := 0;
+  GPendingXdgH := 0;
 
   if Trim(GetEnvironmentVariable('WAYLAND_DISPLAY')) = '' then
   begin
@@ -356,6 +748,9 @@ begin
   Pointer(wl_display_roundtrip) := LoadSym(LibWL, 'wl_display_roundtrip');
   Pointer(wl_display_get_error) := LoadSym(LibWL, 'wl_display_get_error');
   Pointer(wl_display_get_fd) := LoadSym(LibWL, 'wl_display_get_fd');
+  Pointer(wl_display_prepare_read) := LoadSym(LibWL, 'wl_display_prepare_read');
+  Pointer(wl_display_read_events) := LoadSym(LibWL, 'wl_display_read_events');
+  Pointer(wl_display_cancel_read) := LoadSym(LibWL, 'wl_display_cancel_read');
   Pointer(wl_proxy_add_listener) := LoadSym(LibWL, 'wl_proxy_add_listener');
   Pointer(wl_proxy_destroy) := LoadSym(LibWL, 'wl_proxy_destroy');
 
@@ -366,6 +761,7 @@ begin
   wl_registry_interface := Pwl_interface(LoadSym(LibWL, 'wl_registry_interface'));
   wl_compositor_interface := Pwl_interface(LoadSym(LibWL, 'wl_compositor_interface'));
   wl_surface_interface := Pwl_interface(LoadSym(LibWL, 'wl_surface_interface'));
+  wl_region_interface := Pwl_interface(LoadSym(LibWL, 'wl_region_interface'));
   wl_output_interface := Pwl_interface(LoadSym(LibWL, 'wl_output_interface'));
 
   Pointer(wl_egl_window_create) := LoadSym(LibWLEGL, 'wl_egl_window_create');
@@ -400,6 +796,7 @@ begin
   end;
 
   InitLayerShellInterfaces;
+  InitXdgShellInterfaces;
 
   GWLDisplay := wl_display_connect(nil);
   if GWLDisplay = nil then
@@ -425,64 +822,169 @@ begin
   wl_proxy_add_listener(GWLRegistry, @GRegistryListener, nil);
   wl_display_roundtrip(GWLDisplay);
 
-  if (GWLCompositor = nil) or (GWLLayerShell = nil) then
+  if GWLCompositor = nil then
   begin
-    GLastError := 'Compositor does not expose zwlr_layer_shell_v1';
+    GLastError := 'Wayland compositor did not expose wl_compositor';
     ShutdownWaylandLayer;
     Exit;
   end;
 
-  FillChar(Args, SizeOf(Args), 0);
-  Args[0].n := 0;
-  GWLSurface := wl_proxy_marshal_array_constructor(
-    GWLCompositor, WL_COMPOSITOR_CREATE_SURFACE, @Args[0], wl_surface_interface
-  );
-  if GWLSurface = nil then
+  if GWLLayerShell <> nil then
   begin
-    GLastError := 'Failed to create wl_surface';
-    ShutdownWaylandLayer;
-    Exit;
-  end;
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].n := 0;
+    GWLSurface := wl_proxy_marshal_array_constructor(
+      GWLCompositor, WL_COMPOSITOR_CREATE_SURFACE, @Args[0], wl_surface_interface
+    );
+    if GWLSurface = nil then
+    begin
+      GLastError := 'Failed to create wl_surface';
+      ShutdownWaylandLayer;
+      Exit;
+    end;
 
-  FillChar(Args, SizeOf(Args), 0);
-  Args[0].n := 0;
-  Args[1].o := GWLSurface;
-  Args[2].o := nil;
-  Args[3].u := ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND;
-  Args[4].s := PChar('wallcycle');
-  GWLLayerSurface := wl_proxy_marshal_array_constructor(
-    GWLLayerShell, ZWLR_LAYER_SHELL_GET_LAYER_SURFACE, @Args[0], @zwlr_layer_surface_v1_interface
-  );
-  if GWLLayerSurface = nil then
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].n := 0;
+    Args[1].o := GWLSurface;
+    Args[2].o := nil;
+    Args[3].u := ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND;
+    Args[4].s := PChar('wallcycle');
+    GWLLayerSurface := wl_proxy_marshal_array_constructor(
+      GWLLayerShell, ZWLR_LAYER_SHELL_GET_LAYER_SURFACE, @Args[0], @zwlr_layer_surface_v1_interface
+    );
+    if GWLLayerSurface = nil then
+    begin
+      GLastError := 'Failed to create zwlr_layer_surface_v1';
+      ShutdownWaylandLayer;
+      Exit;
+    end;
+
+    GLayerSurfaceListener.configure := @OnLayerSurfaceConfigure;
+    GLayerSurfaceListener.closed := @OnLayerSurfaceClosed;
+    wl_proxy_add_listener(GWLLayerSurface, @GLayerSurfaceListener, nil);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].u := 0;
+    Args[1].u := 0;
+    wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_SIZE, @Args[0]);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].u := ZWLR_LAYER_SURFACE_V1_ANCHOR_ALL;
+    wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_ANCHOR, @Args[0]);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].i := -1;
+    wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_EXCLUSIVE_ZONE, @Args[0]);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].u := 0;
+    wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, @Args[0]);
+
+    wl_proxy_marshal_array(GWLSurface, WL_SURFACE_COMMIT, nil);
+    wl_display_roundtrip(GWLDisplay);
+    GWLActiveMode := 'Wayland zwlr_layer_shell_v1';
+  end
+  else
   begin
-    GLastError := 'Failed to create zwlr_layer_surface_v1';
-    ShutdownWaylandLayer;
-    Exit;
+    // Mutter / GNOME Shell omits zwlr_layer_shell_v1: probe installed GNOME extensions
+    ExtState := DetectGnomeBackgroundExtension(ExtDetail);
+    if (ExtState <> gesWallCycleEnabled) or (GWLXdgWmBase = nil) then
+    begin
+      case ExtState of
+        gesWallCycleDisabled:
+          GLastError := 'Compositor lacks zwlr_layer_shell_v1; ' + ExtDetail;
+        gesHanabiEnabled:
+          GLastError := 'Compositor lacks zwlr_layer_shell_v1; ' + ExtDetail;
+        gesHidamariEnabled:
+          GLastError := 'Compositor lacks zwlr_layer_shell_v1; ' + ExtDetail;
+      else
+        GLastError := 'Compositor does not expose zwlr_layer_shell_v1 (on GNOME Mutter, install & enable gnome-extension/wallcycle@nightranger73.github.io for 60 FPS OpenGL shaders)';
+      end;
+      ShutdownWaylandLayer;
+      Exit;
+    end;
+
+    GXdgWmBaseListener.ping := @OnXdgWmBasePing;
+    wl_proxy_add_listener(GWLXdgWmBase, @GXdgWmBaseListener, nil);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].n := 0;
+    GWLSurface := wl_proxy_marshal_array_constructor(
+      GWLCompositor, WL_COMPOSITOR_CREATE_SURFACE, @Args[0], wl_surface_interface
+    );
+    if GWLSurface = nil then
+    begin
+      GLastError := 'Failed to create wl_surface for GNOME xdg_toplevel';
+      ShutdownWaylandLayer;
+      Exit;
+    end;
+
+    // Make the background surface click-through at the Wayland protocol level
+    if wl_region_interface <> nil then
+    begin
+      FillChar(Args, SizeOf(Args), 0);
+      Args[0].n := 0;
+      EmptyRegion := wl_proxy_marshal_array_constructor(
+        GWLCompositor, WL_COMPOSITOR_CREATE_REGION, @Args[0], wl_region_interface
+      );
+      if EmptyRegion <> nil then
+      begin
+        FillChar(Args, SizeOf(Args), 0);
+        Args[0].o := EmptyRegion;
+        wl_proxy_marshal_array(GWLSurface, WL_SURFACE_SET_INPUT_REGION, @Args[0]);
+        wl_proxy_marshal_array(EmptyRegion, WL_REGION_DESTROY, nil);
+        wl_proxy_destroy(EmptyRegion);
+      end;
+    end;
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].n := 0;
+    Args[1].o := GWLSurface;
+    GWLXdgSurface := wl_proxy_marshal_array_constructor(
+      GWLXdgWmBase, XDG_WM_BASE_GET_XDG_SURFACE, @Args[0], @xdg_surface_interface
+    );
+    if GWLXdgSurface = nil then
+    begin
+      GLastError := 'Failed to create xdg_surface';
+      ShutdownWaylandLayer;
+      Exit;
+    end;
+    GXdgSurfaceListener.configure := @OnXdgSurfaceConfigure;
+    wl_proxy_add_listener(GWLXdgSurface, @GXdgSurfaceListener, nil);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].n := 0;
+    GWLXdgToplevel := wl_proxy_marshal_array_constructor(
+      GWLXdgSurface, XDG_SURFACE_GET_TOPLEVEL, @Args[0], @xdg_toplevel_interface
+    );
+    if GWLXdgToplevel = nil then
+    begin
+      GLastError := 'Failed to create xdg_toplevel';
+      ShutdownWaylandLayer;
+      Exit;
+    end;
+    GXdgToplevelListener.configure := @OnXdgToplevelConfigure;
+    GXdgToplevelListener.close := @OnXdgToplevelClose;
+    wl_proxy_add_listener(GWLXdgToplevel, @GXdgToplevelListener, nil);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].s := PChar('wallcycle-gl-bg');
+    wl_proxy_marshal_array(GWLXdgToplevel, XDG_TOPLEVEL_SET_APP_ID, @Args[0]);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].s := PChar('WallCycle-GL-Background');
+    wl_proxy_marshal_array(GWLXdgToplevel, XDG_TOPLEVEL_SET_TITLE, @Args[0]);
+
+    FillChar(Args, SizeOf(Args), 0);
+    Args[0].o := nil;
+    wl_proxy_marshal_array(GWLXdgToplevel, XDG_TOPLEVEL_SET_FULLSCREEN, @Args[0]);
+
+    wl_proxy_marshal_array(GWLSurface, WL_SURFACE_COMMIT, nil);
+    wl_display_roundtrip(GWLDisplay);
+    if not GConfigured then
+      wl_display_roundtrip(GWLDisplay);
+    GWLActiveMode := 'GNOME Mutter xdg_toplevel + Extension';
   end;
-
-  GLayerSurfaceListener.configure := @OnLayerSurfaceConfigure;
-  GLayerSurfaceListener.closed := @OnLayerSurfaceClosed;
-  wl_proxy_add_listener(GWLLayerSurface, @GLayerSurfaceListener, nil);
-
-  FillChar(Args, SizeOf(Args), 0);
-  Args[0].u := 0;
-  Args[1].u := 0;
-  wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_SIZE, @Args[0]);
-
-  FillChar(Args, SizeOf(Args), 0);
-  Args[0].u := ZWLR_LAYER_SURFACE_V1_ANCHOR_ALL;
-  wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_ANCHOR, @Args[0]);
-
-  FillChar(Args, SizeOf(Args), 0);
-  Args[0].i := -1;
-  wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_EXCLUSIVE_ZONE, @Args[0]);
-
-  FillChar(Args, SizeOf(Args), 0);
-  Args[0].u := 0;
-  wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_SET_KEYBOARD_INTERACTIVITY, @Args[0]);
-
-  wl_proxy_marshal_array(GWLSurface, WL_SURFACE_COMMIT, nil);
-  wl_display_roundtrip(GWLDisplay);
 
   GEGLDisplay := eglGetDisplay(GWLDisplay);
   if (GEGLDisplay = nil) or (eglInitialize(GEGLDisplay, nil, nil) = 0) then
@@ -623,7 +1125,45 @@ begin
     Exit(False);
   end;
 
-  if Assigned(wl_display_get_fd) then
+  if wl_display_dispatch_pending(GWLDisplay) < 0 then
+  begin
+    GClosedRequested := True;
+    Exit(False);
+  end;
+
+  if Assigned(wl_display_prepare_read) and Assigned(wl_display_read_events) and
+     Assigned(wl_display_cancel_read) and Assigned(wl_display_get_fd) then
+  begin
+    if wl_display_prepare_read(GWLDisplay) = 0 then
+    begin
+      if Assigned(wl_display_flush) then
+        wl_display_flush(GWLDisplay);
+      Pfd.fd := wl_display_get_fd(GWLDisplay);
+      Pfd.events := POLLIN or POLLERR or POLLHUP;
+      Pfd.revents := 0;
+      if (Pfd.fd >= 0) and (fpPoll(@Pfd, 1, 0) > 0) then
+      begin
+        if (Pfd.revents and (POLLERR or POLLHUP or POLLNVAL)) <> 0 then
+        begin
+          wl_display_cancel_read(GWLDisplay);
+          GClosedRequested := True;
+          Exit(False);
+        end;
+        if (Pfd.revents and POLLIN) <> 0 then
+          wl_display_read_events(GWLDisplay)
+        else
+          wl_display_cancel_read(GWLDisplay);
+      end
+      else
+        wl_display_cancel_read(GWLDisplay);
+    end;
+    if wl_display_dispatch_pending(GWLDisplay) < 0 then
+    begin
+      GClosedRequested := True;
+      Exit(False);
+    end;
+  end
+  else if Assigned(wl_display_get_fd) then
   begin
     Pfd.fd := wl_display_get_fd(GWLDisplay);
     Pfd.events := POLLERR or POLLHUP;
@@ -636,7 +1176,7 @@ begin
     end;
   end;
 
-  Result := (not GClosedRequested) and (wl_display_dispatch_pending(GWLDisplay) >= 0);
+  Result := not GClosedRequested;
 end;
 
 procedure ShutdownWaylandLayer;
@@ -658,6 +1198,18 @@ begin
     wl_egl_window_destroy(GWLEglWin);
     GWLEglWin := nil;
   end;
+  if (GWLXdgToplevel <> nil) and Assigned(wl_proxy_marshal_array) and Assigned(wl_proxy_destroy) then
+  begin
+    wl_proxy_marshal_array(GWLXdgToplevel, XDG_TOPLEVEL_DESTROY, nil);
+    wl_proxy_destroy(GWLXdgToplevel);
+    GWLXdgToplevel := nil;
+  end;
+  if (GWLXdgSurface <> nil) and Assigned(wl_proxy_marshal_array) and Assigned(wl_proxy_destroy) then
+  begin
+    wl_proxy_marshal_array(GWLXdgSurface, XDG_SURFACE_DESTROY, nil);
+    wl_proxy_destroy(GWLXdgSurface);
+    GWLXdgSurface := nil;
+  end;
   if (GWLLayerSurface <> nil) and Assigned(wl_proxy_marshal_array) and Assigned(wl_proxy_destroy) then
   begin
     wl_proxy_marshal_array(GWLLayerSurface, ZWLR_LAYER_SURFACE_DESTROY, nil);
@@ -669,6 +1221,12 @@ begin
     wl_proxy_marshal_array(GWLSurface, WL_SURFACE_DESTROY, nil);
     wl_proxy_destroy(GWLSurface);
     GWLSurface := nil;
+  end;
+  if (GWLXdgWmBase <> nil) and Assigned(wl_proxy_marshal_array) and Assigned(wl_proxy_destroy) then
+  begin
+    wl_proxy_marshal_array(GWLXdgWmBase, XDG_WM_BASE_DESTROY, nil);
+    wl_proxy_destroy(GWLXdgWmBase);
+    GWLXdgWmBase := nil;
   end;
   if (GWLRegistry <> nil) and Assigned(wl_proxy_destroy) then
   begin
@@ -690,6 +1248,9 @@ begin
     wl_display_disconnect(GWLDisplay);
     GWLDisplay := nil;
   end;
+  GWLActiveMode := '';
+  GPendingXdgW := 0;
+  GPendingXdgH := 0;
 end;
 {$ENDIF}
 

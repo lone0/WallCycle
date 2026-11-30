@@ -1,0 +1,14 @@
+{
+  "uuid": "wallcycle@nightranger73.github.io",
+  "name": "WallCycle Background Host",
+  "description": "Places WallCycle's OpenGL 3.3 shader surface behind desktop icons and outside GNOME Shell overview on Mutter Wayland.",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49"
+  ],
+  "version": 1,
+  "url": "https://github.com/nightranger73/WallCycle"
+}
