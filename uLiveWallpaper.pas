@@ -341,7 +341,6 @@ begin
           RenderWallpaperFrame(1.0, Max(200, DurMs) / 1000.0);
           SwapDesktopBuffers;
           PromoteTextureBToA;
-          RenderStaticWallpaper;
         end;
 
         GLock.Enter;
@@ -363,6 +362,10 @@ begin
       end;
     end;
   finally
+    {$IFDEF LINUX}
+    if ErrMsg = '' then
+      ErrMsg := GetWaylandLastError;
+    {$ENDIF}
     GLock.Enter;
     try
       GTransitioning := False;

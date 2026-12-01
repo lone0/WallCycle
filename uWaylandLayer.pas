@@ -704,6 +704,8 @@ end;
 
 procedure OnLayerSurfaceClosed(data: Pointer; layer_surface: Pwl_proxy); cdecl;
 begin
+  if GLastError = '' then
+    GLastError := 'Compositor closed zwlr_layer_surface_v1';
   GClosedRequested := True;
 end;
 
@@ -727,6 +729,8 @@ end;
 
 procedure OnXdgToplevelClose(data: Pointer; toplevel: Pwl_proxy); cdecl;
 begin
+  if GLastError = '' then
+    GLastError := 'Compositor sent xdg_toplevel.close';
   GClosedRequested := True;
 end;
 
@@ -734,11 +738,16 @@ procedure OnXdgSurfaceConfigure(data: Pointer; xdg_surface: Pwl_proxy;
   serial: cuint32); cdecl;
 var
   Args: array[0..0] of Twl_argument;
-  NewW, NewH: Integer;
+  OldW, OldH, NewW, NewH: Integer;
 begin
   FillChar(Args, SizeOf(Args), 0);
   Args[0].u := serial;
   wl_proxy_marshal_array(xdg_surface, XDG_SURFACE_ACK_CONFIGURE, @Args[0]);
+  if (GWLDisplay <> nil) and Assigned(wl_display_flush) then
+    wl_display_flush(GWLDisplay);
+
+  OldW := GConfiguredWidth;
+  OldH := GConfiguredHeight;
   if (GPendingXdgW > 0) and (GPendingXdgH > 0) then
   begin
     NewW := GPendingXdgW * GBufferScale;
@@ -762,6 +771,9 @@ begin
     NewW := GConfiguredWidth;
     NewH := GConfiguredHeight;
   end;
+  GPendingXdgW := 0;
+  GPendingXdgH := 0;
+
   if GBufferScale > 1 then
   begin
     NewW := (NewW div GBufferScale) * GBufferScale;
@@ -773,13 +785,22 @@ begin
     GConfiguredHeight := NewH;
   end;
   GConfigured := True;
-  if GWLEglWin <> nil then
+  if (GWLEglWin <> nil) and ((GConfiguredWidth <> OldW) or (GConfiguredHeight <> OldH)) then
     wl_egl_window_resize(GWLEglWin, GConfiguredWidth, GConfiguredHeight, 0, 0);
 end;
 
 function InitWaylandBackgroundSurface(out AWidth, AHeight: Integer): Boolean;
 const
   EGL_OPENGL_API = $30A2;
+  CfgAttribsOpaque: array[0..12] of Integer = (
+    $3033, $0004, // EGL_SURFACE_TYPE = EGL_WINDOW_BIT
+    $3040, $0008, // EGL_RENDERABLE_TYPE = EGL_OPENGL_BIT
+    $3024, 8,     // EGL_RED_SIZE
+    $3023, 8,     // EGL_GREEN_SIZE
+    $3022, 8,     // EGL_BLUE_SIZE
+    $3021, 0,     // EGL_ALPHA_SIZE = 0 (prefer opaque XRGB8888 surface)
+    $3038         // EGL_NONE
+  );
   CfgAttribs: array[0..10] of Integer = (
     $3033, $0004, // EGL_SURFACE_TYPE = EGL_WINDOW_BIT
     $3040, $0008, // EGL_RENDERABLE_TYPE = EGL_OPENGL_BIT
@@ -1134,11 +1155,16 @@ begin
 
   NumCfg := 0;
   Cfg := nil;
-  if (eglChooseConfig(GEGLDisplay, @CfgAttribs[0], @Cfg, 1, @NumCfg) = 0) or (NumCfg = 0) then
+  if (eglChooseConfig(GEGLDisplay, @CfgAttribsOpaque[0], @Cfg, 1, @NumCfg) = 0) or (NumCfg = 0) then
   begin
-    GLastError := 'No compatible OpenGL EGL config found';
-    ShutdownWaylandLayer;
-    Exit;
+    NumCfg := 0;
+    Cfg := nil;
+    if (eglChooseConfig(GEGLDisplay, @CfgAttribs[0], @Cfg, 1, @NumCfg) = 0) or (NumCfg = 0) then
+    begin
+      GLastError := 'No compatible OpenGL EGL config found';
+      ShutdownWaylandLayer;
+      Exit;
+    end;
   end;
 
   AWidth := GConfiguredWidth;
@@ -1242,6 +1268,8 @@ begin
   begin
     if eglSwapBuffers(GEGLDisplay, GEGLSurface) = 0 then
     begin
+      if GLastError = '' then
+        GLastError := 'eglSwapBuffers failed on Wayland surface';
       GClosedRequested := True;
       Exit(False);
     end;
@@ -1253,18 +1281,27 @@ end;
 function PlatformPollEvents: Boolean;
 var
   Pfd: TPollFd;
+  WlErr: cint;
 begin
   if (GWLDisplay = nil) or GClosedRequested or (not Assigned(wl_display_dispatch_pending)) then
     Exit(False);
 
-  if Assigned(wl_display_get_error) and (wl_display_get_error(GWLDisplay) <> 0) then
+  if Assigned(wl_display_get_error) then
   begin
-    GClosedRequested := True;
-    Exit(False);
+    WlErr := wl_display_get_error(GWLDisplay);
+    if WlErr <> 0 then
+    begin
+      if GLastError = '' then
+        GLastError := Format('Wayland protocol error (%d)', [WlErr]);
+      GClosedRequested := True;
+      Exit(False);
+    end;
   end;
 
   if wl_display_dispatch_pending(GWLDisplay) < 0 then
   begin
+    if GLastError = '' then
+      GLastError := 'Wayland display disconnected during dispatch';
     GClosedRequested := True;
     Exit(False);
   end;
@@ -1284,6 +1321,8 @@ begin
         if (Pfd.revents and (POLLERR or POLLHUP or POLLNVAL)) <> 0 then
         begin
           wl_display_cancel_read(GWLDisplay);
+          if GLastError = '' then
+            GLastError := 'Wayland socket closed (POLLHUP/POLLERR)';
           GClosedRequested := True;
           Exit(False);
         end;
@@ -1297,6 +1336,8 @@ begin
     end;
     if wl_display_dispatch_pending(GWLDisplay) < 0 then
     begin
+      if GLastError = '' then
+        GLastError := 'Wayland display disconnected after event read';
       GClosedRequested := True;
       Exit(False);
     end;
@@ -1309,6 +1350,8 @@ begin
     if (Pfd.fd >= 0) and (fpPoll(@Pfd, 1, 0) > 0) and
        ((Pfd.revents and (POLLERR or POLLHUP or POLLNVAL)) <> 0) then
     begin
+      if GLastError = '' then
+        GLastError := 'Wayland socket closed';
       GClosedRequested := True;
       Exit(False);
     end;
