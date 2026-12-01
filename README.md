@@ -76,3 +76,24 @@ lazbuild --build-mode=Release WallCycle.lpi
 - **Fallback compositor backend**: `gsettings`, `qdbus6`/`qdbus`, `xfconf-query`, `awww`, `hyprpaper`, `swaymsg`, `feh`.only when `WAYLAND_DISPLAY` is active).
 - **HTTPS for WallHaven**: `curl` (`curl.exe` is built into Windows 10/11).
 - **Fallback compositor backend**: `gsettings`, `qdbus6`/`qdbus`, `xfconf-query`, `awww`, `hyprpaper`, `swaymsg`, `feh`.
+
+## Building & Running on ARM / Raspberry Pi
+
+WallCycle compiles cleanly on ARM Linux without x86-specific flags (`WallCycle.lpi` targets `lib/$(TargetCPU)-$(TargetOS)` and `uWaylandLayer.pas` uses non-variadic `wl_proxy_marshal_array*` calls that are ABI-safe on `aarch64`).
+
+### Architecture & Packaging Notes
+- **64-bit ARM (`aarch64` — Raspberry Pi 3 / 4 / 5 with 64-bit OS)**: Supported directly. On **Arch Linux ARM / Manjaro ARM**, the `PKGBUILD` already declares `arch=('x86_64' 'aarch64')` and builds with `fpc`, `lazarus-qt6`, and `qt6pas` via `makepkg -si`.
+- **32-bit ARM (`armv7h`)**: Add `'armv7h'` to `arch=()` in `PKGBUILD`, or compile directly with `lazbuild`.
+- **Raspberry Pi OS 64-bit (Debian-based)**: Install `fpc lazarus lcl-qt5 libqt5pas-dev git` (or `lcl-gtk2`), build `uniqueinstance_package.lpk`, then run `lazbuild --widgetset=qt5 --build-mode=Release -B WallCycle.lpi`.
+- **Low-RAM boards (1–2 GB)**: Keep swap enabled during compilation, as FPC Release smart-linking (`-O3` / `-XX`) can briefly spike memory usage.
+
+### GPU & OpenGL 3.3 Behavior on Raspberry Pi
+- **Raspberry Pi 4 / 5 (Mesa `v3d`)**: VideoCore VI/VII exposes up to **OpenGL 3.1** natively (not OpenGL 3.3 Core). By default, WallCycle detects this cleanly at startup and falls back automatically to the classic desktop backend (`awww`, `swww`, `gsettings`, `feh`, etc.).
+- **Testing GLSL Shaders on Pi 4 / 5 (Wayland `labwc`, `wayfire`, `sway`)**: Compositors that expose `zwlr_layer_shell_v1` (including Raspberry Pi OS's default `labwc`) can run the OpenGL shader engine via Mesa's version override:
+```bash
+MESA_GL_VERSION_OVERRIDE=3.3 wallcycle
+```
+- **Raspberry Pi 3 and older (Mesa `vc4`)**: Limited to OpenGL 2.1; use a classic OS wallpaper backend (you can uncheck **OpenGL 3.3 Live Engine** in **System & Logs** to skip OpenGL probing at startup).
+
+
+
