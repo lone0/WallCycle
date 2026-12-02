@@ -8,7 +8,8 @@ uses
   Classes, SysUtils, SyncObjs, Math, Graphics, IntfGraphics, FPImage,
   uConfig, uShaderEngine
   {$IFDEF WINDOWS}, uWinWallpaper{$ENDIF}
-  {$IFDEF LINUX}, uWaylandLayer{$ENDIF};
+  {$IFDEF LINUX}, uWaylandLayer{$ENDIF}
+  {$IFDEF DARWIN}, uMacWallpaper{$ENDIF};
 
 type
   TLiveEngineStatus = (lesStopped, lesStarting, lesReady, lesFailed);
@@ -136,6 +137,9 @@ begin
   {$IFDEF LINUX}
   SwapWaylandEGLBuffers;
   {$ENDIF}
+  {$IFDEF DARWIN}
+  SwapMacGLBuffers;
+  {$ENDIF}
 end;
 
 function PollSurfaceEvents: Boolean;
@@ -146,7 +150,11 @@ begin
   {$IFDEF LINUX}
   Result := PlatformPollEvents;
   {$ELSE}
+  {$IFDEF DARWIN}
+  Result := PlatformPollEvents;
+  {$ELSE}
   Result := False;
+  {$ENDIF}
   {$ENDIF}
   {$ENDIF}
 end;
@@ -165,6 +173,11 @@ begin
   {$ENDIF}
   {$IFDEF LINUX}
   if not GetWaylandSurfaceSize(NewW, NewH) then Exit;
+  {$ENDIF}
+  {$IFDEF DARWIN}
+  if not GetMacSurfaceSize(NewW, NewH) then Exit;
+  if ConsumeMacRedrawFlag then
+    Result := True;
   {$ENDIF}
   if (NewW <> SurfW) or (NewH <> SurfH) then
   begin
@@ -214,6 +227,11 @@ begin
     if not PlatformReady then
       ErrMsg := GetWaylandLastError;
     {$ENDIF}
+    {$IFDEF DARWIN}
+    PlatformReady := InitMacDesktopSurface(SurfW, SurfH);
+    if not PlatformReady then
+      ErrMsg := GetMacWallpaperLastError;
+    {$ENDIF}
 
     if not PlatformReady then
     begin
@@ -230,7 +248,11 @@ begin
     {$IFDEF WINDOWS}
     SetEngineState(lesReady, Format('Windows OpenGL 3.3 [%s] (%dx%d)', [GetWinWallpaperModeInfo, SurfW, SurfH]));
     {$ELSE}
+    {$IFDEF DARWIN}
+    SetEngineState(lesReady, Format('macOS OpenGL Core [%s] (%dx%d)', [GetMacWallpaperModeInfo, SurfW, SurfH]));
+    {$ELSE}
     SetEngineState(lesReady, Format('%s OpenGL 3.3 (%dx%d)', [GetWaylandLayerModeName, SurfW, SurfH]));
+    {$ENDIF}
     {$ENDIF}
     GInitEvent.SetEvent;
 
@@ -391,6 +413,9 @@ begin
     {$IFDEF LINUX}
     if PlatformReady then ShutdownWaylandLayer;
     {$ENDIF}
+    {$IFDEF DARWIN}
+    if PlatformReady then ShutdownMacDesktopSurface;
+    {$ENDIF}
     if GExitEvent <> nil then
       GExitEvent.SetEvent;
   end;
@@ -399,6 +424,9 @@ end;
 procedure StartLiveWallpaperEngine;
 begin
   if GThread <> nil then Exit;
+  {$IFDEF DARWIN}
+  PrepareMacDesktopWindowOnMainThread;
+  {$ENDIF}
   GLock.Enter;
   try
     GStatus := lesStarting;
@@ -433,6 +461,9 @@ begin
   begin
     GThread.WaitFor;
     FreeAndNil(GThread);
+    {$IFDEF DARWIN}
+    ShutdownMacDesktopSurface;
+    {$ENDIF}
   end
   else
   begin
