@@ -73,6 +73,7 @@ type
   TWallCycleConfig = class
   public
     IntervalMinutes: Integer;
+    ScreensaverIntervalSeconds: Integer;
     IncludeSubfolders: Boolean;
     ShuffleOrder: Boolean;
     TransitionStyle: TWallpaperTransition;
@@ -143,6 +144,7 @@ type
     function ResolveNextTransition(var SeqIdx: Integer): TWallpaperTransition;
     procedure Load;
     procedure Save;
+    procedure SaveScreensaverIntervalOnly(ASeconds: Integer);
   end;
 
 function ExtractWallHavenIdFromPath(const FilePath: string; out WhId: string): Boolean;
@@ -445,6 +447,7 @@ begin
   BlacklistedItems.CaseSensitive := False;
 
   IntervalMinutes := 15;
+  ScreensaverIntervalSeconds := 15;
   IncludeSubfolders := True;
   ShuffleOrder := True;
   TransitionStyle := wtRainMelt;
@@ -752,6 +755,9 @@ begin
 
     IntervalMinutes := Obj.Get('intervalMinutes', IntervalMinutes);
     if IntervalMinutes < 1 then IntervalMinutes := 1;
+    ScreensaverIntervalSeconds := Obj.Get('screensaverIntervalSeconds', ScreensaverIntervalSeconds);
+    if ScreensaverIntervalSeconds < 3 then ScreensaverIntervalSeconds := 3;
+    if ScreensaverIntervalSeconds > 3600 then ScreensaverIntervalSeconds := 3600;
     IncludeSubfolders := Obj.Get('includeSubfolders', IncludeSubfolders);
     ShuffleOrder := Obj.Get('shuffleOrder', ShuffleOrder);
     RandomTransition := Obj.Get('randomTransition', RandomTransition);
@@ -906,16 +912,47 @@ end;
 
 procedure TWallCycleConfig.Save;
 var
-  Obj, SrcObj: TJSONObject;
+  Obj, SrcObj, ExistingObj: TJSONObject;
+  ExistingData: TJSONData;
   Arr: TJSONArray;
-  I: Integer;
+  I, DiskScrSec: Integer;
   Src: TWallpaperSource;
-  S: string;
+  S, CfgPath: string;
   FS: TFileStream;
 begin
+  // Preserve latest screensaverIntervalSeconds saved independently via /c
+  // so saving desktop wallpaper settings never clobbers the screensaver timer.
+  CfgPath := GetConfigFilePath;
+  if FileExists(CfgPath) then
+  begin
+    ExistingData := nil;
+    try
+      FS := TFileStream.Create(CfgPath, fmOpenRead or fmShareDenyWrite);
+      try
+        ExistingData := GetJSON(FS);
+      finally
+        FS.Free;
+      end;
+      if ExistingData is TJSONObject then
+      begin
+        ExistingObj := TJSONObject(ExistingData);
+        if ExistingObj.IndexOfName('screensaverIntervalSeconds') >= 0 then
+        begin
+          DiskScrSec := ExistingObj.Get('screensaverIntervalSeconds', ScreensaverIntervalSeconds);
+          if (DiskScrSec >= 3) and (DiskScrSec <= 3600) then
+            ScreensaverIntervalSeconds := DiskScrSec;
+        end;
+      end;
+    except
+      // Ignore read failure and continue saving current value
+    end;
+    ExistingData.Free;
+  end;
+
   Obj := TJSONObject.Create;
   try
     Obj.Add('intervalMinutes', IntervalMinutes);
+    Obj.Add('screensaverIntervalSeconds', ScreensaverIntervalSeconds);
     Obj.Add('includeSubfolders', IncludeSubfolders);
     Obj.Add('shuffleOrder', ShuffleOrder);
     if EnabledTransitions.Count = 0 then
@@ -1008,5 +1045,75 @@ begin
     Obj.Free;
   end;
 end;
+
+procedure TWallCycleConfig.SaveScreensaverIntervalOnly(ASeconds: Integer);
+var
+  Path, S: string;
+  FS: TFileStream;
+  Data: TJSONData;
+  Obj: TJSONObject;
+  Idx: Integer;
+begin
+  if ASeconds < 3 then ASeconds := 3;
+  if ASeconds > 3600 then ASeconds := 3600;
+  ScreensaverIntervalSeconds := ASeconds;
+
+  Path := GetConfigFilePath;
+  if not FileExists(Path) then
+  begin
+    Save;
+    Exit;
+  end;
+
+  Data := nil;
+  try
+    FS := TFileStream.Create(Path, fmOpenRead or fmShareDenyWrite);
+    try
+      Data := GetJSON(FS);
+    finally
+      FS.Free;
+    end;
+  except
+    FreeAndNil(Data);
+  end;
+
+  if (Data = nil) or (not (Data is TJSONObject)) then
+  begin
+    Data.Free;
+    Save;
+    Exit;
+  end;
+
+  Obj := TJSONObject(Data);
+  try
+    Idx := Obj.IndexOfName('screensaverIntervalSeconds');
+    if Idx >= 0 then
+      Obj.Delete(Idx);
+    Obj.Add('screensaverIntervalSeconds', ScreensaverIntervalSeconds);
+
+    S := Obj.FormatJSON;
+    FS := TFileStream.Create(Path, fmCreate);
+    try
+      if Length(S) > 0 then
+        FS.WriteBuffer(S[1], Length(S));
+    finally
+      FS.Free;
+    end;
+  finally
+    Obj.Free;
+  end;
+end;
+
+{$IFDEF WINDOWS}
+function GetWallCycleWinAppName: string;
+begin
+  // Ensures WallCycle.exe, WallCycle.scr, and Windows 8.3 short paths
+  // (e.g. WALLCY~1.SCR) always share %LOCALAPPDATA%\WallCycle\wallcycle.json.
+  Result := 'WallCycle';
+end;
+
+initialization
+  OnGetApplicationName := @GetWallCycleWinAppName;
+{$ENDIF}
 
 end.

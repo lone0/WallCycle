@@ -11,8 +11,6 @@ This project is partially coded using Goggle Studio AI Gemini (Shaders and OpenG
 
 ## Key Features
 
-## Key Features
-
 1. **OpenGL 3.3 Core GPU Shader Engine + Classic OS Backend Fallback**:
    - Dedicated background OpenGL 3.3 render thread (`uLiveWallpaper.pas`, `uShaderEngine.pas`) driving a **Wayland `zwlr_layer_shell_v1` BACKGROUND layer** (`uWaylandLayer.pas`, EGL + non-variadic `wl_proxy_marshal_array*`, compatible with **GTK2 / Qt5 / Qt6** main-thread LCL UI) and **Windows `WorkerW`** (`uWinWallpaper.pas`).
    - All **15 GLSL `#version 330 core` shaders** are embedded directly inside `uShaderEngine.pas` (with optional external `shaders/` folder overrides): **Crossfade**, **Wipe**, **Slide Left**, **Slide Right**, **Expand from Center**, **Film Burn**, **Natural Wave**, **Rain Melt**, **Ink Dissolve**, **Prism Wipe**, **Earthquake Collapse**, **Puzzle Build**, **Kaleido Prism**, **Bioluminescent Spores**, and **Shattered Glass** (customizable via a per-effect checklist supporting immediate switch, fixed single effect, sequential cycle, or **Randomize**).
@@ -24,6 +22,8 @@ This project is partially coded using Goggle Studio AI Gemini (Shaders and OpenG
    - Automatic Smart Pause on fullscreen games/apps or battery power; permanent `wh:<id>` & path blacklist; one-click Favorites copy; pixel-level + left 24% icon-zone darkness filter.
 4. **Tray Icon, Single Instance & CLI Flags (`TUniqueInstance`)**:
    - CLI control via `--next`, `--previous`, `--pause`, `--resume`, `--toggle-pause`, `--favorite`, `--blacklist`, `--apply`, `--fetch`, `--info`, `--show`, `--minimized`, `--quit`.
+5. **Native Windows Screensaver (`WallCycle.scr`)**:
+   - Full support for Windows screensaver switches (`/s` fullscreen, `/p <HWND>` mini-monitor preview, `/c` dedicated settings dialog) reusing your configured sources, all 15 OpenGL 3.3 shaders, real-time clock/date overlay, luminance filter, and blacklist without touching your desktop wallpaper settings.
 
 
 https://github.com/user-attachments/assets/9e37effa-c845-46a4-9ab8-65b7ffe840bf
@@ -31,30 +31,42 @@ https://github.com/user-attachments/assets/9e37effa-c845-46a4-9ab8-65b7ffe840bf
 
 Other transition not covered on desktop recording
 
+## Windows Screensaver (`WallCycle.scr`)
+
+The Windows Inno Setup installer deploys `WallCycle.scr` alongside `WallCycle.exe` and offers an optional task to register WallCycle as your active Windows screensaver.
+
+- **Manual installation**: Copy or rename `WallCycle.exe` to `WallCycle.scr`, then right-click `WallCycle.scr` and choose **Install** (or copy it into `C:\Windows\System32`).
+- **Dedicated Screensaver Timer (`/c`)**: Clicking **Settings** in Windows Screen Saver Settings opens a compact dialog that configures **only** the screensaver image-change interval in seconds (`screensaverIntervalSeconds`), leaving all desktop wallpaper settings intact.
+- **Quick test from terminal**: Run `WallCycle.exe /s` (or `WallCycle.exe --screensaver`) to preview fullscreen mode, or `WallCycle.exe /c` to open the screensaver timer dialog.
+
 ## Tested Environments (Full Transitions)
 
 - **Linux**: **Umbriel**, **Niri**, **KDE Plasma**, **Budgie**, **COSMIC**
 - **Windows**: **Windows 10 / 11**
 - **GNOME / Ubuntu (Mutter Wayland)**:
   - **Without extension**: native single-shot GNOME `gsettings` crossfade fallback (Mutter does not implement `zwlr_layer_shell_v1`).
-  - **With bundled GNOME Shell Extension** (`gnome-extension/wallcycle@nightranger73.github.io`): **full 60 FPS OpenGL 3.3 GLSL shader transitions** via Mutter `xdg_toplevel` reparented into `Main.layoutManager._backgroundGroup`.
+  - **With bundled GNOME Shell Extension** (`gnome-extension/wallcycle@nightranger73.github.io`): **full 60 FPS OpenGL 3.3 GLSL shader transitions** via Mutter `xdg_toplevel` layered directly above `Main.layoutManager._backgroundGroup` inside `global.window_group`.
 
 ## Full OpenGL Shaders on GNOME / Ubuntu (Mutter Wayland)
 
-GNOME Mutter intentionally omits the `zwlr_layer_shell_v1` Wayland protocol. To unlock all **15 OpenGL 3.3 GLSL shaders** on GNOME 45–49, install and enable the bundled companion GNOME Shell extension:
+GNOME Mutter intentionally omits the `zwlr_layer_shell_v1` Wayland protocol. To unlock all **15 OpenGL 3.3 GLSL shaders** on GNOME 45–51, install and enable the bundled companion GNOME Shell extension:
 
+1. **Copy the extension folder**:
 ```bash
 mkdir -p ~/.local/share/gnome-shell/extensions
 cp -r gnome-extension/wallcycle@nightranger73.github.io ~/.local/share/gnome-shell/extensions/
-gnome-extensions enable wallcycle@nightranger73.github.io
 ```
 
-Then **log out and log back in** (required on Wayland for GNOME Shell to load a newly installed extension) and restart WallCycle with **OpenGL 3.3 Live Engine** checked.
+2. **Log out and log back in** — this step is **required on Wayland before enabling** because GNOME Shell only scans `~/.local/share/gnome-shell/extensions/` at session startup (otherwise `gnome-extensions enable` reports that the extension does not exist).
+
+3. **Enable the extension** and restart WallCycle with **OpenGL 3.3 Live Engine** checked:
+```bash
+gnome-extensions enable wallcycle@nightranger73.github.io
+```
 
 WallCycle automatically checks `gnome-extensions` at startup:
 - If `wallcycle@nightranger73.github.io` is enabled, it attaches its OpenGL 3.3 surface behind desktop icons and hides it from the GNOME Overview.
 - If `wallcycle@nightranger73.github.io` is installed but disabled—or if third-party video-only wallpaper extensions such as **Hanabi** (`hanabi-extension@jeffshee.github.io`) or **Hidamari** (`hidamari@jeffshee.github.io`) are detected—WallCycle logs the detected status in **System & Logs** and falls back cleanly to GNOME's native crossfade until the WallCycle extension is enabled.
-
 
 ## Building
 
@@ -72,8 +84,6 @@ lazbuild --build-mode=Release WallCycle.lpi
 
 ### Runtime Dependencies (Linux & Windows)
 - **OpenGL Live Engine on Wayland**: `libwayland-client0`, `libwayland-egl1`, `libegl1` (dynamically loaded via `dynlibs` only when `WAYLAND_DISPLAY` is active).
-- **HTTPS for WallHaven**: `curl` (`curl.exe` is built into Windows 10/11).
-- **Fallback compositor backend**: `gsettings`, `qdbus6`/`qdbus`, `xfconf-query`, `awww`, `hyprpaper`, `swaymsg`, `feh`.only when `WAYLAND_DISPLAY` is active).
 - **HTTPS for WallHaven**: `curl` (`curl.exe` is built into Windows 10/11).
 - **Fallback compositor backend**: `gsettings`, `qdbus6`/`qdbus`, `xfconf-query`, `awww`, `hyprpaper`, `swaymsg`, `feh`.
 
@@ -94,6 +104,3 @@ WallCycle compiles cleanly on ARM Linux without x86-specific flags (`WallCycle.l
 MESA_GL_VERSION_OVERRIDE=3.3 wallcycle
 ```
 - **Raspberry Pi 3 and older (Mesa `vc4`)**: Limited to OpenGL 2.1; use a classic OS wallpaper backend (you can uncheck **OpenGL 3.3 Live Engine** in **System & Logs** to skip OpenGL probing at startup).
-
-
-

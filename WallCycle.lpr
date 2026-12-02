@@ -19,6 +19,7 @@ uses
   uShaderEngine,
   {$IFDEF WINDOWS}
   uWinWallpaper,
+  uWinScreensaver,
   {$ENDIF}
   {$IFDEF LINUX}
   uWaylandLayer,
@@ -35,6 +36,10 @@ begin
   RequireDerivedFormResource := True;
   Application.Scaled:=True;
   Application.Initialize;
+  {$IFDEF WINDOWS}
+  if TryRunWindowsScreensaver then
+    Exit;
+  {$ENDIF}
   Application.CreateForm(TMainForm, MainForm);
   Application.Run;
 end.

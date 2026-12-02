@@ -136,6 +136,10 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="uWinScreensaver.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="uWaylandLayer.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>

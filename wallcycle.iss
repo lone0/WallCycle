@@ -29,9 +29,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "autostart"; Description: "Avvia WallCycle automaticamente all'accesso di Windows (minimizzato nella Tray)"; GroupDescription: "Avvio automatico:"
+Name: "screensaver"; Description: "Imposta WallCycle come screensaver di sistema di Windows (WallCycle.scr)"; GroupDescription: "Screensaver Windows:"; Flags: unchecked
 
 [Files]
 Source: "bin\WallCycle.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "bin\WallCycle.exe"; DestDir: "{app}"; DestName: "WallCycle.scr"; Flags: ignoreversion
 Source: "WallCycle.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "wallcycle.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -43,6 +45,8 @@ Name: "{autodesktop}\WallCycle"; Filename: "{app}\WallCycle.exe"; IconFilename: 
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "WallCycle"; ValueData: """{app}\WallCycle.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Control Panel\Desktop"; ValueType: string; ValueName: "SCRNSAVE.EXE"; ValueData: "{app}\WallCycle.scr"; Flags: uninsdeletevalue; Tasks: screensaver
+Root: HKCU; Subkey: "Control Panel\Desktop"; ValueType: string; ValueName: "ScreenSaveActive"; ValueData: "1"; Tasks: screensaver
 
 [Run]
 Filename: "{app}\WallCycle.exe"; Description: "{cm:LaunchProgram,WallCycle}"; Flags: nowait postinstall skipifsilent
