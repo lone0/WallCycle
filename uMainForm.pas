@@ -578,11 +578,9 @@ end;
 procedure TMainForm.LoadAppAndTrayIcon;
 var
   AppDir, IcoPath, PngPath: string;
-  Candidates: array[0..4] of string;
+  Candidates: array[0..5] of string;
   Idx: Integer;
   Pic: TPicture;
-  TempBmp: TBitmap;
-  IL: TImageList;
 begin
   if Application.Icon.Empty then
   begin
@@ -617,6 +615,8 @@ begin
       DirectorySeparator + 'wallcycle.png');
     Candidates[3] := '/usr/share/icons/hicolor/512x512/apps/wallcycle.png';
     Candidates[4] := '/usr/share/pixmaps/wallcycle.png';
+    Candidates[5] := ExpandFileName(AppDir + '..' + DirectorySeparator + 'Resources' +
+      DirectorySeparator + 'wallcycle.png');
 
     PngPath := '';
     for Idx := Low(Candidates) to High(Candidates) do
@@ -631,25 +631,14 @@ begin
     if PngPath <> '' then
     begin
       Pic := TPicture.Create;
-      TempBmp := TBitmap.Create;
       try
         try
           Pic.LoadFromFile(PngPath);
           if (Pic.Width > 0) and (Pic.Height > 0) then
-          begin
-            TempBmp.Assign(Pic.Graphic);
-            IL := TImageList.CreateSize(TempBmp.Width, TempBmp.Height);
-            try
-              IL.Add(TempBmp, nil);
-              IL.GetIcon(0, Application.Icon);
-            finally
-              IL.Free;
-            end;
-          end;
+            Application.Icon.Assign(Pic.Graphic);
         except
         end;
       finally
-        TempBmp.Free;
         Pic.Free;
       end;
     end;
